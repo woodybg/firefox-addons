@@ -1,0 +1,726 @@
+"use strict";
+/* global MC, Abv, Sound */
+
+const ALARM = "mail-check";
+const REMIND = "mail-remind";
+const DND_END = "dnd-end";
+const SNOOZE = "snooze-wake";
+let checking = null;
+
+/* ---------- storage ---------- */
+
+async function getAbvAccounts() {
+  const { abvAccounts } = await browser.storage.local.get("abvAccounts");
+  return Array.isArray(abvAccounts) ? abvAccounts.filter((a) => a && MC.cleanEmail(a.email) && typeof a.refreshToken === "string") : [];
+}
+
+async function setAbvAccounts(list) {
+  await browser.storage.local.set({ abvAccounts: list.map((a) => ({ email: a.email, refreshToken: a.refreshToken })) });
+}
+
+async function sessionGet(key, fallback) {
+  const r = await browser.storage.session.get(key);
+  const v = r[key];
+  return v && typeof v === "object" ? v : fallback;
+}
+
+async function getDndUntil() {
+  const { dndUntil } = await browser.storage.local.get("dndUntil");
+  return typeof dndUntil === "number" ? dndUntil : 0;
+}
+
+async function dndNow(opts) {
+  return MC.dndActive(opts, await getDndUntil());
+}
+
+/* ---------- checking ---------- */
+
+async function checkAccount(opts, acc, ctx) {
+  if (acc.service === "abv") {
+    let r;
+    try {
+      r = await Abv.check(acc.stored, ctx.sessions[acc.email], opts);
+    } catch (e) {
+      r = { service: "abv", id: "abv:" + acc.email, email: acc.email, unread: 0, messages: [], folders: [], can: {}, inboxUrl: Abv.INBOX_URL, error: "Could not reach ABV." };
+    }
+    if (r.accessToken) ctx.sessions[acc.email] = { accessToken: r.accessToken, expiresAt: r.expiresAt };
+    if (r.newTokens && r.newTokens.refreshToken !== acc.stored.refreshToken) {
+      acc.stored.refreshToken = r.newTokens.refreshToken;
+      ctx.tokensChanged = true;
+    }
+    /* Tokens never go into the state the popup reads. */
+    delete r.newTokens;
+    delete r.accessToken;
+    delete r.expiresAt;
+    return r;
+  }
+  return null;
+}
+
+async function checkAll() {
+  if (checking) return checking;
+  checking = (async () => {
+    const opts = await MC.getOptions();
+    const accounts = [];
+
+    const abvList = await getAbvAccounts();
+    const ctx = { sessions: await sessionGet("abvSessions", {}), tokensChanged: false };
+    for (const stored of abvList) {
+      accounts.push(await checkAccount(opts, { service: "abv", email: stored.email, stored }, ctx));
+    }
+    /* Accounts may have been added or removed while we were waiting on the
+       network: merge into what is stored now instead of writing the old list back. */
+    const nowList = await getAbvAccounts();
+    const nowEmails = new Set(nowList.map((a) => a.email));
+    const sessionsNow = await sessionGet("abvSessions", {});
+    for (const [email, s] of Object.entries(ctx.sessions)) if (nowEmails.has(email)) sessionsNow[email] = s;
+    await browser.storage.session.set({ abvSessions: sessionsNow });
+    if (ctx.tokensChanged) {
+      const fresh = new Map(abvList.map((a) => [a.email, a.refreshToken]));
+      await setAbvAccounts(nowList.map((a) => (fresh.has(a.email) ? { email: a.email, refreshToken: fresh.get(a.email) } : a)));
+    }
+    const stillThere = (acc) => nowEmails.has(acc.email);
+    for (let i = accounts.length - 1; i >= 0; i--) if (!stillThere(accounts[i])) accounts.splice(i, 1);
+
+    await hideSnoozed(accounts);
+    const prev = await sessionGet("state", null);
+    const state = { checkedAt: Date.now(), accounts };
+    await browser.storage.session.set({ state });
+    await notifyNew(prev, state, opts);
+    await updateBadge(state, opts);
+    return state;
+  })();
+  try { return await checking; } finally { checking = null; }
+}
+
+async function getState() {
+  return sessionGet("state", null);
+}
+
+async function saveState(state) {
+  await browser.storage.session.set({ state });
+  await updateBadge(state, await MC.getOptions());
+}
+
+/* ---------- badge ---------- */
+
+async function newCount(state) {
+  const ack = await sessionGet("ack", { keys: [], counts: {} });
+  const keys = new Set(ack.keys || []);
+  let n = 0;
+  for (const a of state.accounts) {
+    if (a.error) continue;
+    if (a.can && a.can.list) n += (a.messages || []).filter((m) => !keys.has(m.key)).length;
+    else n += Math.max(0, (a.unread || 0) - ((ack.counts || {})[a.id] || 0));
+  }
+  return n;
+}
+
+async function updateBadge(state, opts) {
+  if (!state) return;
+  const total = state.accounts.reduce((a, x) => a + (x.error ? 0 : x.unread || 0), 0);
+  const hasError = state.accounts.some((x) => x.error);
+  const dnd = await dndNow(opts);
+  const shown = opts.badgeCountMode === "new" ? await newCount(state) : total;
+  let text = "";
+  if (shown > 0) text = opts.badgeHideCount ? " " : shown > 999 ? "999+" : String(shown);
+  if (!text && hasError) text = "!";
+  await browser.action.setBadgeText({ text });
+  await browser.action.setBadgeBackgroundColor({ color: dnd ? "#8e8e93" : shown > 0 ? opts.badgeColor : "#737373" });
+  if (browser.action.setBadgeTextColor) await browser.action.setBadgeTextColor({ color: "#ffffff" });
+  const lines = state.accounts.map((x) => `${x.email}: ${x.error ? x.error : x.unread + " unread"}`);
+  if (dnd) lines.push("Do not disturb is on");
+  await browser.action.setTitle({ title: lines.length ? "ABV Checker\n" + lines.join("\n") : "ABV Checker: no accounts" });
+}
+
+/* ---------- notifications ----------
+   New mail is tracked by message key when ABV gives the list of emails, and
+   by unread count when it does not. Seen keys live in memory-only storage and
+   hold ids only, never sender or subject. */
+
+async function abvTabActive() {
+  try {
+    const tabs = await browser.tabs.query({ active: true, lastFocusedWindow: true, url: ["https://*.abv.bg/*"] });
+    if (!tabs.length) return false;
+    if (!browser.windows) return true;
+    const win = await browser.windows.get(tabs[0].windowId);
+    return !!win.focused;
+  } catch (e) {
+    return false;
+  }
+}
+
+function notifText(opts, acc, m) {
+  const from = opts.senderFirstName ? MC.firstName(m.from) : m.from;
+  if (opts.notifyContent === "private") return { title: "New email", message: acc.email };
+  if (opts.notifyContent === "sender") return { title: from, message: acc.email };
+  return { title: from, message: m.subject + (m.snippet ? "\n" + m.snippet : "") + "\n" + acc.email };
+}
+
+async function notifyNew(prev, state, opts) {
+  const seen = await sessionGet("seen", {});
+  const startup = !prev;
+  const before = new Map(((prev && prev.accounts) || []).map((a) => [a.id, a.unread || 0]));
+  const toShow = [];
+  const toSpeak = [];
+
+  for (const acc of state.accounts) {
+    if (acc.error) continue;
+    if (acc.can && acc.can.list) {
+      const keys = (acc.messages || []).map((m) => m.key);
+      const known = Array.isArray(seen[acc.id]) ? new Set(seen[acc.id]) : null;
+      const fresh = known ? (acc.messages || []).filter((m) => !known.has(m.key))
+        : opts.notifyOnStartup && startup ? (acc.messages || []).slice() : [];
+      fresh.slice(0, opts.notifyMax).forEach((m) => {
+        toShow.push(Object.assign({ email: acc.email }, notifText(opts, acc, m)));
+        toSpeak.push(m);
+      });
+      if (fresh.length > opts.notifyMax) {
+        toShow.push({ email: acc.email, title: `${fresh.length - opts.notifyMax} more new emails`, message: acc.email });
+      }
+      seen[acc.id] = [...new Set([...(known || []), ...keys])].slice(-300);
+    } else {
+      const had = before.has(acc.id) ? before.get(acc.id) : startup && opts.notifyOnStartup ? 0 : null;
+      if (had === null) continue;
+      const diff = acc.unread - had;
+      if (diff > 0) {
+        toShow.push({
+          email: acc.email,
+          title: `${diff} new email${diff === 1 ? "" : "s"} in ABV`,
+          message: opts.notifyContent === "private" ? "New email" : `${acc.email}\n${acc.unread} unread`
+        });
+        toSpeak.push({ from: "ABV", subject: `${diff} new email${diff === 1 ? "" : "s"}` });
+      }
+    }
+  }
+  await browser.storage.session.set({ seen });
+  if (!toShow.length) return;
+
+  const dnd = await dndNow(opts);
+  if (dnd && opts.dndMode === "all") return;
+  if (opts.notifyNotWhenSiteActive && await abvTabActive()) return;
+
+  if (opts.notify) for (const n of toShow) await showNotification(n);
+  if (!dnd) {
+    Sound.play(opts);
+    if (opts.voice) Sound.speak(opts, toSpeak.slice(0, 3).map((m) => spokenLine(opts, m)).join(". "));
+  }
+}
+
+function spokenLine(opts, m) {
+  const from = opts.senderFirstName ? MC.firstName(m.from) : m.from;
+  if (opts.notifyContent === "private") return "New email";
+  let s = "New email from " + from;
+  if (opts.notifyContent === "full") {
+    s += ". " + m.subject;
+    if (opts.voiceWhat === "sender_subject_snippet" && m.snippet) s += ". " + m.snippet;
+  }
+  return s;
+}
+
+async function showNotification(n) {
+  const targets = await sessionGet("notifTargets", {});
+  const id = "abv-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+  targets[id] = n.email || "";
+  await browser.notifications.create(id, {
+    type: "basic",
+    iconUrl: browser.runtime.getURL("icons/icon-96.png"),
+    title: MC.cleanText(n.title, 100),
+    message: String(n.message).split("\n").map((l) => MC.cleanText(l, 200)).filter(Boolean).join("\n")
+  });
+  const keys = Object.keys(targets);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 40))) delete targets[k];
+  await browser.storage.session.set({ notifTargets: targets });
+}
+
+/* Clicking a notification opens that account on abv.bg. */
+browser.notifications.onClicked.addListener(async (id) => {
+  const targets = await sessionGet("notifTargets", {});
+  const email = targets[id];
+  await browser.notifications.clear(id);
+  await openAccount(typeof email === "string" ? email : await firstAccountWithMail());
+});
+
+/* Reminder while unread mail is waiting. */
+async function remind() {
+  const opts = await MC.getOptions();
+  const state = await getState();
+  if (!state || !opts.repeatMin) return;
+  const total = state.accounts.reduce((a, x) => a + (x.error ? 0 : x.unread || 0), 0);
+  if (!total) return;
+  const dnd = await dndNow(opts);
+  if (dnd && opts.dndMode === "all") return;
+  if (opts.notify) await showNotification({ title: `${total} unread email${total === 1 ? "" : "s"}`, message: "Reminder" });
+  if (!dnd) Sound.play(opts);
+}
+
+/* ---------- opening ABV signed in ----------
+   ABV does not let an add-on sign in to its website for you (its own add-on
+   cannot either). What works: ABV's website keeps you signed in ("Remember
+   me"), and Firefox can keep your password. So:
+   - if ABV's site is signed in to this account, open it straight away;
+   - if it is signed in to another ABV account, sign that one out and show the
+     sign-in page with this address already typed in, so Firefox's saved
+     password fills in and you only press Enter (or nothing at all);
+   - if nobody is signed in, the same sign-in page with the address typed in.
+   Only one cookie is ever read (ABV's own sign-in marker, to learn which
+   address is signed in); nothing is changed in it. */
+
+Abv.HOME_URL = "https://home.abv.bg/";
+Abv.LOGOUT_URL = "https://id.abv.bg/logout";
+
+async function signedInAs() {
+  if (!browser.cookies) return "";
+  try {
+    const c = await browser.cookies.get({ url: "https://home.abv.bg/", name: "_abv_home_auth_access" });
+    if (!c || typeof c.value !== "string" || c.value.length > 8192) return "";
+    const part = c.value.split(".")[1];
+    if (!part) return "";
+    const json = JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "=")));
+    if (json && typeof json.exp === "number" && json.exp * 1000 < Date.now()) return "";
+    return MC.cleanEmail(String(json && json.sub || ""));
+  } catch (e) {
+    return "";
+  }
+}
+
+async function openAccount(email, background) {
+  const who = await signedInAs();
+  let url = Abv.HOME_URL;
+  if (email && who !== email) {
+    await browser.storage.local.set({ abvLoginHint: { email, exp: Date.now() + 2 * 60 * 1000 } });
+    /* Another account is signed in: sign it out first. Nobody signed in (or
+       ABV's marker not found): home.abv.bg shows the sign-in page if needed. */
+    if (who) url = Abv.LOGOUT_URL;
+  }
+  return openTab(url, background);
+}
+
+async function openTab(url, background) {
+  let tabs = [];
+  try { tabs = await browser.tabs.query({ url: ["https://home.abv.bg/*", "https://nm.abv.bg/*", "https://id.abv.bg/*"] }); } catch (e) { tabs = []; }
+  if (tabs.length) {
+    const tab = tabs.find((t) => t.active) || tabs[0];
+    /* An open ABV tab of the right account is only brought forward, never reloaded. */
+    const props = url === Abv.HOME_URL ? { active: !background } : { url, active: !background };
+    await browser.tabs.update(tab.id, props);
+    if (!background && browser.windows) await browser.windows.update(tab.windowId, { focused: true });
+  } else {
+    await browser.tabs.create({ url, active: !background });
+  }
+  return true;
+}
+
+async function firstAccountWithMail() {
+  const state = await getState();
+  const accs = (state && state.accounts) || [];
+  const a = accs.find((x) => !x.error && x.unread > 0) || accs[0];
+  return a ? a.email : "";
+}
+
+/* ---------- do not disturb ---------- */
+
+async function setDnd(minutes) {
+  let until = 0;
+  if (minutes === -1) until = -1;
+  else if (minutes === "tomorrow") {
+    const t = new Date();
+    t.setDate(t.getDate() + 1);
+    t.setHours(8, 0, 0, 0);
+    until = t.getTime();
+  } else if (typeof minutes === "number" && minutes > 0 && minutes <= 7 * 24 * 60) {
+    until = Date.now() + minutes * 60000;
+  }
+  await browser.storage.local.set({ dndUntil: until });
+  await browser.alarms.clear(DND_END);
+  if (until > 0) browser.alarms.create(DND_END, { when: until + 1000 });
+  const state = await getState();
+  await updateBadge(state, await MC.getOptions());
+  return { ok: true, until };
+}
+
+/* ---------- toolbar click, menus, keyboard ---------- */
+
+async function applyClickAction(opts) {
+  await browser.action.setPopup({ popup: opts.clickAction === "site" ? "" : "popup.html" });
+}
+
+browser.action.onClicked.addListener(async () => {
+  /* Only fires when the toolbar button is set to open abv.bg. */
+  await openAccount(await firstAccountWithMail());
+  checkAll();
+});
+
+function buildMenus() {
+  if (!browser.menus) return;
+  browser.menus.removeAll().then(() => {
+    const c = ["action"];
+    browser.menus.create({ id: "check", title: "Check now", contexts: c });
+    browser.menus.create({ id: "dnd", title: "Do not disturb", contexts: c });
+    browser.menus.create({ id: "dnd-30", parentId: "dnd", title: "For 30 minutes", contexts: c });
+    browser.menus.create({ id: "dnd-60", parentId: "dnd", title: "For 1 hour", contexts: c });
+    browser.menus.create({ id: "dnd-120", parentId: "dnd", title: "For 2 hours", contexts: c });
+    browser.menus.create({ id: "dnd-tomorrow", parentId: "dnd", title: "Until tomorrow, 8:00", contexts: c });
+    browser.menus.create({ id: "dnd-forever", parentId: "dnd", title: "Until I turn it off", contexts: c });
+    browser.menus.create({ id: "dnd-off", parentId: "dnd", title: "Turn off", contexts: c });
+    browser.menus.create({ id: "open-site", title: "Open abv.bg", contexts: c });
+  });
+}
+
+if (browser.menus) browser.menus.onClicked.addListener(async (info) => {
+  switch (info.menuItemId) {
+    case "check": checkAll(); break;
+    case "dnd-30": setDnd(30); break;
+    case "dnd-60": setDnd(60); break;
+    case "dnd-120": setDnd(120); break;
+    case "dnd-tomorrow": setDnd("tomorrow"); break;
+    case "dnd-forever": setDnd(-1); break;
+    case "dnd-off": setDnd(0); break;
+    case "open-site": openAccount(await firstAccountWithMail()); break;
+    default: break;
+  }
+});
+
+if (browser.commands) browser.commands.onCommand.addListener(async (name) => {
+  if (name === "check-now") checkAll();
+  else if (name === "open-site") openAccount(await firstAccountWithMail());
+  else if (name === "toggle-dnd") {
+    const opts = await MC.getOptions();
+    setDnd(await dndNow(opts) ? 0 : -1);
+  }
+});
+
+/* ---------- scheduling ---------- */
+
+async function schedule() {
+  const opts = await MC.getOptions();
+  await browser.alarms.clear(ALARM);
+  browser.alarms.create(ALARM, { delayInMinutes: opts.intervalMin, periodInMinutes: opts.intervalMin });
+  await browser.alarms.clear(REMIND);
+  if (opts.repeatMin) browser.alarms.create(REMIND, { delayInMinutes: opts.repeatMin, periodInMinutes: opts.repeatMin });
+  await applyClickAction(opts);
+}
+
+browser.alarms.onAlarm.addListener(async (a) => {
+  if (a.name === ALARM) checkAll();
+  else if (a.name === REMIND) remind();
+  else if (a.name === SNOOZE) wakeSnoozed();
+  else if (a.name === DND_END) {
+    if ((await getDndUntil()) > 0 && (await getDndUntil()) <= Date.now()) await browser.storage.local.set({ dndUntil: 0 });
+    updateBadge(await getState(), await MC.getOptions());
+  }
+});
+
+async function start() {
+  buildMenus();
+  await schedule();
+  await scheduleSnooze();
+  checkAll();
+}
+browser.runtime.onInstalled.addListener(start);
+browser.runtime.onStartup.addListener(start);
+browser.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes.options) return;
+  schedule();
+  /* Only re-check mail when a setting that changes what is checked moved. */
+  const a = changes.options.oldValue || {};
+  const b = changes.options.newValue || {};
+  const keys = ["perAccount", "abvExcludeSpam", "abvExcludeTrash"];
+  if (keys.some((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]))) checkAll();
+  else getState().then(async (st) => updateBadge(st, await MC.getOptions()));
+});
+
+/* ---------- messages from our own pages only ---------- */
+
+function fromOwnPage(sender) {
+  return sender && sender.id === browser.runtime.id &&
+    typeof sender.url === "string" && sender.url.startsWith(browser.runtime.getURL(""));
+}
+
+const str = (v, max) => (typeof v === "string" ? v.slice(0, max || 500) : "");
+
+browser.runtime.onMessage.addListener((msg, sender) => {
+  if (!fromOwnPage(sender) || !msg || typeof msg.type !== "string") return undefined;
+  switch (msg.type) {
+    case "check": return checkAll();
+    case "openAccount": return openAccount(MC.cleanEmail(msg.email), msg.background === true);
+    case "getState": return getState();
+    case "ack": return ackSeen();
+    case "dnd": return setDnd(msg.minutes === "tomorrow" ? "tomorrow" : Number(msg.minutes));
+    case "dndState": return dndState();
+    case "stopSpeaking": Sound.stop(); return Promise.resolve(true);
+    case "testSound": return MC.getOptions().then((o) => Sound.play(Object.assign(o, { sound: MC.SOUNDS.includes(msg.sound) ? msg.sound : o.sound }), true));
+    case "abvList": return getAbvAccounts().then((l) => l.map((a) => a.email));
+    case "abvCaptcha": return Abv.captchaImage();
+    case "abvSignIn": return abvSignIn(msg);
+    case "abvRemove": return abvRemove(MC.cleanEmail(msg.email));
+    case "read": return readMessage(str(msg.accountId, 300), Abv.cleanId(msg.fid), Abv.cleanId(msg.id), msg.markRead === true);
+    case "markRead": return markRead(str(msg.accountId, 300), Abv.cleanId(msg.fid), Abv.cleanId(msg.id));
+    case "folder": return folderView(str(msg.accountId, 300), Abv.cleanId(msg.fid));
+    case "snooze": return snooze(str(msg.accountId, 300), Abv.cleanId(msg.fid), Abv.cleanId(msg.id), Number(msg.until), msg.info);
+    case "unsnooze": return unsnooze(str(msg.accountId, 300), Abv.cleanId(msg.id));
+    case "snoozed": return snoozedList();
+    case "speak": return MC.getOptions().then((o) => { Sound.speak(o, MC.cleanText(str(msg.text, 20000), 20000)); return true; });
+    default: return undefined;
+  }
+});
+
+async function ackSeen() {
+  const state = await getState();
+  if (!state) return true;
+  const keys = [];
+  const counts = {};
+  for (const a of state.accounts) {
+    (a.messages || []).forEach((m) => keys.push(m.key));
+    counts[a.id] = a.unread || 0;
+  }
+  await browser.storage.session.set({ ack: { keys: keys.slice(-500), counts } });
+  await updateBadge(state, await MC.getOptions());
+  return true;
+}
+
+async function dndState() {
+  const opts = await MC.getOptions();
+  const until = await getDndUntil();
+  return { active: MC.dndActive(opts, until), until, scheduled: opts.dndScheduleOn };
+}
+
+async function idle() {
+  if (checking) { try { await checking; } catch (e) { /* ignore */ } }
+}
+
+async function abvSignIn(msg) {
+  await idle();
+  const email = MC.cleanEmail(msg.email);
+  const password = typeof msg.password === "string" ? msg.password : "";
+  const captcha = typeof msg.captcha === "string" ? msg.captcha.slice(0, 32) : "";
+  if (!email || !password || password.length > 256) return { ok: false, error: "Enter your full ABV address and password." };
+  const r = await Abv.signIn(email, password, captcha);
+  if (!r.ok) return { ok: false, error: r.error, captcha: !!r.captcha };
+  const list = (await getAbvAccounts()).filter((a) => a.email !== email);
+  list.push({ email, refreshToken: r.refreshToken });
+  await setAbvAccounts(list);
+  const sessions = await sessionGet("abvSessions", {});
+  sessions[email] = { accessToken: r.accessToken, expiresAt: r.expiresAt };
+  await browser.storage.session.set({ abvSessions: sessions });
+  checkAll();
+  return { ok: true, email };
+}
+
+async function abvRemove(email) {
+  await idle();
+  const list = (await getAbvAccounts()).filter((a) => a.email !== email);
+  await setAbvAccounts(list);
+  const sessions = await sessionGet("abvSessions", {});
+  delete sessions[email];
+  await browser.storage.session.set({ abvSessions: sessions });
+  await checkAll();
+  return { ok: true };
+}
+
+/* ---------- one email at a time: reading, mark as read, other folders ----------
+   These use the account's short-lived key from memory, getting a new one
+   from the stored sign-in key when it has run out. */
+
+async function findAccount(accountId) {
+  const state = await getState();
+  const acc = state && state.accounts.find((a) => a.id === accountId);
+  const stored = acc ? (await getAbvAccounts()).find((a) => a.email === acc.email) : null;
+  return { state, acc: stored ? acc : null, stored };
+}
+
+async function withAccess(stored, fn) {
+  const sessions = await sessionGet("abvSessions", {});
+  let s = sessions[stored.email];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!s || !s.accessToken || s.expiresAt <= Date.now() + 30000) {
+      const r = await Abv.refresh(stored.refreshToken);
+      if (!r.ok) return { error: r.error };
+      s = { accessToken: r.accessToken, expiresAt: r.expiresAt };
+      const now = await sessionGet("abvSessions", {});
+      now[stored.email] = s;
+      await browser.storage.session.set({ abvSessions: now });
+      if (r.refreshToken && r.refreshToken !== stored.refreshToken) {
+        const list = await getAbvAccounts();
+        await setAbvAccounts(list.map((a) => (a.email === stored.email ? { email: a.email, refreshToken: r.refreshToken } : a)));
+      }
+    }
+    const res = await fn(s.accessToken);
+    if (!res || !res.expired) return res;
+    s = null;
+  }
+  return { error: "ABV sign-in expired. Sign in again in Settings." };
+}
+
+/* Takes one email out of the stored list right away (read or snoozed), so
+   the popup and the count change without waiting for the next check. */
+async function dropFromState(state, accountId, id) {
+  const acc = state && state.accounts.find((a) => a.id === accountId);
+  if (!acc || !Array.isArray(acc.messages)) return;
+  const before = acc.messages.length;
+  acc.messages = acc.messages.filter((m) => m.id !== id);
+  acc.unread = Math.max(0, (acc.unread || 0) - (before - acc.messages.length));
+  await saveState(state);
+}
+
+async function readMessage(accountId, fid, id, mark) {
+  if (!id || !fid) return { ok: false, error: "Unknown email." };
+  const { state, acc, stored } = await findAccount(accountId);
+  if (!acc) return { ok: false, error: "Account not available." };
+  let res;
+  try {
+    res = await withAccess(stored, (token) => Abv.getMessage(token, fid, id, mark));
+  } catch (e) {
+    res = { error: "Could not reach ABV." };
+  }
+  if (!res || res.error || !res.message) return { ok: false, error: (res && res.error) || "Could not load this email here." };
+  if (mark) {
+    await dropFromState(state, accountId, id);
+    checkAll();
+  }
+  return { ok: true, message: res.message };
+}
+
+/* ABV's app marks an email as read by fetching it with read=1. Whether it
+   worked is checked against a fresh list, so the popup never claims a change
+   that ABV did not make. */
+async function markRead(accountId, fid, id) {
+  if (!id || !fid) return { ok: false, error: "Unknown email." };
+  const { acc, stored } = await findAccount(accountId);
+  if (!acc) return { ok: false, error: "Account not available." };
+  let res;
+  try {
+    res = await withAccess(stored, (token) => Abv.getMessage(token, fid, id, true));
+  } catch (e) {
+    res = { error: "Could not reach ABV." };
+  }
+  if (!res || res.error) return { ok: false, error: (res && res.error) || "That did not work." };
+  const fresh = await checkAll();
+  const again = fresh.accounts.find((a) => a.id === accountId);
+  if (again && again.can && again.can.list && fid === again.inboxFid && (again.messages || []).some((m) => m.id === id)) {
+    return { ok: false, error: "ABV did not mark it as read. Open it on abv.bg instead." };
+  }
+  if (again && fid !== again.inboxFid) {
+    const view = await folderView(accountId, fid);
+    if (view.ok && view.account.messages.some((m) => m.id === id)) return { ok: false, error: "ABV did not mark it as read. Open it on abv.bg instead." };
+  }
+  return { ok: true };
+}
+
+/* Unread email of one other folder, for the folder switcher in the popup. */
+async function folderView(accountId, fid) {
+  if (!fid) return { ok: false, error: "Unknown folder." };
+  const { acc, stored } = await findAccount(accountId);
+  if (!acc) return { ok: false, error: "Account not available." };
+  const opts = await MC.getOptions();
+  let res;
+  try {
+    res = await withAccess(stored, (token) => Abv.listMessages(token, fid, 50));
+  } catch (e) {
+    res = { error: "Could not reach ABV." };
+  }
+  if (!res || res.error || !Array.isArray(res.messages)) return { ok: false, error: (res && res.error) || "ABV did not list this folder." };
+  const folder = (acc.folders || []).find((f) => f.id === fid);
+  const view = Object.assign({}, acc, {
+    messages: res.messages.filter((m) => m.unread).slice(0, Math.max(opts.perAccount, 20)),
+    unread: folder ? folder.unread : res.messages.filter((m) => m.unread).length,
+    fid
+  });
+  await hideSnoozed([view]);
+  return { ok: true, account: view };
+}
+
+/* ---------- snooze ----------
+   Snooze is kept in this add-on: the email is hidden from the popup and the
+   count until the chosen time, then it comes back with a notification. ABV
+   itself is not changed. Only account, email id and time are stored on disk;
+   sender and subject are kept in memory for the Snoozed list. */
+
+const SNOOZE_MAX = 200;
+
+async function getSnoozed() {
+  const { snoozed } = await browser.storage.local.get("snoozed");
+  return Array.isArray(snoozed) ? snoozed.filter((s) => s && typeof s.accountId === "string" &&
+    typeof s.id === "string" && Number.isFinite(s.until)) : [];
+}
+
+async function hideSnoozed(accounts) {
+  const list = await getSnoozed();
+  if (!list.length) return;
+  const now = Date.now();
+  const hidden = new Set(list.filter((s) => s.until > now).map((s) => s.accountId + "|" + s.id));
+  for (const acc of accounts) {
+    if (!acc || !Array.isArray(acc.messages)) continue;
+    const before = acc.messages.length;
+    acc.messages = acc.messages.filter((m) => !hidden.has(acc.id + "|" + m.id));
+    acc.unread = Math.max(0, (acc.unread || 0) - (before - acc.messages.length));
+  }
+}
+
+async function scheduleSnooze() {
+  await browser.alarms.clear(SNOOZE);
+  const list = await getSnoozed();
+  if (!list.length) return;
+  const next = Math.min(...list.map((s) => s.until));
+  browser.alarms.create(SNOOZE, { when: Math.max(Date.now() + 1000, next) });
+}
+
+async function snooze(accountId, fid, id, until, given) {
+  if (!id) return { ok: false, error: "Unknown email." };
+  if (!Number.isFinite(until) || until < Date.now() + 60000 || until > Date.now() + 366 * 86400000) return { ok: false, error: "Pick a time in the future." };
+  const { state, acc } = await findAccount(accountId);
+  if (!acc) return { ok: false, error: "Account not available." };
+  const list = (await getSnoozed()).filter((s) => !(s.accountId === accountId && s.id === id));
+  list.push({ accountId, id, until: Math.round(until) });
+  list.sort((a, b) => a.until - b.until);
+  await browser.storage.local.set({ snoozed: list.slice(0, SNOOZE_MAX) });
+  const m = (acc.messages || []).find((x) => x.id === id);
+  const info = await sessionGet("snoozeInfo", {});
+  const g = given && typeof given === "object" ? given : {};
+  info[accountId + "|" + id] = m ? { from: m.from, subject: m.subject, snippet: m.snippet, time: m.time, fid: m.fid }
+    : { from: MC.cleanText(str(g.from, 200), 120), subject: MC.cleanText(str(g.subject, 400), 300),
+      snippet: MC.cleanText(str(g.snippet, 400), 240), time: Number(g.time) || 0, fid: fid || "" };
+  await browser.storage.session.set({ snoozeInfo: info });
+  await hideSnoozed(state.accounts);
+  await saveState(state);
+  await scheduleSnooze();
+  return { ok: true };
+}
+
+async function unsnooze(accountId, id) {
+  const list = await getSnoozed();
+  const rest = list.filter((s) => !(s.accountId === accountId && s.id === id));
+  await browser.storage.local.set({ snoozed: rest });
+  await scheduleSnooze();
+  await checkAll();
+  return { ok: true };
+}
+
+async function snoozedList() {
+  const list = await getSnoozed();
+  const info = await sessionGet("snoozeInfo", {});
+  const state = await getState();
+  const emails = new Map(((state && state.accounts) || []).map((a) => [a.id, a.email]));
+  return list.map((s) => Object.assign({ accountId: s.accountId, id: s.id, until: s.until, email: emails.get(s.accountId) || "" },
+    info[s.accountId + "|" + s.id] || {}));
+}
+
+async function wakeSnoozed() {
+  const list = await getSnoozed();
+  const now = Date.now();
+  const due = list.filter((s) => s.until <= now);
+  await browser.storage.local.set({ snoozed: list.filter((s) => s.until > now) });
+  await scheduleSnooze();
+  if (!due.length) return;
+  const state = await checkAll();
+  const opts = await MC.getOptions();
+  const dnd = await dndNow(opts);
+  if (dnd && opts.dndMode === "all") return;
+  for (const s of due.slice(0, opts.notifyMax)) {
+    const acc = state.accounts.find((a) => a.id === s.accountId);
+    const m = acc && (acc.messages || []).find((x) => x.id === s.id);
+    if (!m || !opts.notify) continue;
+    const t = notifText(opts, acc, m);
+    await showNotification(Object.assign({ email: acc.email }, t, { title: "Back from snooze: " + t.title }));
+  }
+}

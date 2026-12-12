@@ -1,0 +1,105 @@
+name: Sign and publish add-ons
+
+# Runs when add-on code changes on main, or by hand (Actions tab, "Run workflow").
+# For each add-on whose manifest version is not on the site yet:
+# lint, sign with Mozilla (unlisted), copy the xpi to the site, update updates.json and index.html.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "addons/**"
+      - "scripts/release.mjs"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      WEB_EXT_VERSION: "10.10.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Find versions to publish
+        id: check
+        run: |
+          pending="$(node scripts/release.mjs check)"
+          echo "pending=$pending" >> "$GITHUB_OUTPUT"
+          if [ -z "$pending" ]; then echo "Nothing new to publish."; fi
+
+      - name: Install web-ext
+        if: steps.check.outputs.pending != ''
+        run: npm install --global --no-fund --no-audit "web-ext@${WEB_EXT_VERSION}"
+
+      - name: Lint
+        if: steps.check.outputs.pending != ''
+        env:
+          PENDING: ${{ steps.check.outputs.pending }}
+        run: |
+          for key in $PENDING; do
+            echo "== Lint $key"
+            web-ext lint --self-hosted --source-dir "addons/$key/src"
+          done
+
+      - name: Sign with Mozilla and publish
+        if: steps.check.outputs.pending != ''
+        env:
+          PENDING: ${{ steps.check.outputs.pending }}
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          if [ -z "$WEB_EXT_API_KEY" ] || [ -z "$WEB_EXT_API_SECRET" ]; then
+            echo "::error::The repository secrets AMO_JWT_ISSUER and AMO_JWT_SECRET are missing. Add them in Settings > Secrets and variables > Actions, then run this workflow again."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for key in $PENDING; do
+            out="$RUNNER_TEMP/signed-$key"
+            rm -rf "$out"; mkdir -p "$out"
+            echo "== Sign $key (unlisted). Waiting up to 30 minutes for Mozilla."
+            if ! web-ext sign --channel unlisted \
+                --source-dir "addons/$key/src" \
+                --artifacts-dir "$out" \
+                --approval-timeout 1800000 \
+                --timeout 1800000; then
+              echo "::error::Mozilla did not sign $key. Read the lines above. If it says the version already exists, bump the version in manifest.json and lib/util.js. If it timed out, run the workflow again later."
+              exit 1
+            fi
+            xpi="$(find "$out" -maxdepth 1 -name '*.xpi' | head -n 1)"
+            if [ -z "$xpi" ]; then
+              echo "::error::Signing finished but no signed .xpi was downloaded for $key."
+              exit 1
+            fi
+            if ! unzip -l "$xpi" | grep -q 'META-INF/cose.sig'; then
+              echo "::error::$xpi has no Mozilla signature inside. Not publishing it."
+              exit 1
+            fi
+
+            node scripts/release.mjs publish "$key" "$xpi"
+            git add -- "*.xpi" updates.json index.html
+            version="$(node -p "require('./addons/$key/src/manifest.json').version")"
+            git commit -m "Publish $key $version (signed by Mozilla)"
+            # Push each add-on right away, so a later failure never loses a signed file.
+            for i in 1 2 3 4; do
+              git pull --rebase --quiet origin main && git push origin HEAD:main && break
+              echo "Push failed, retrying in $((i*5))s"; sleep $((i*5))
+              [ "$i" = 4 ] && { echo "::error::Could not push the published $key to main."; exit 1; }
+            done
+          done

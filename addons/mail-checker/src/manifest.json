@@ -1,0 +1,93 @@
+{
+  "manifest_version": 3,
+  "name": "Mail Checker for ABV and Gmail",
+  "short_name": "Mail Checker",
+  "version": "2.2.6",
+  "description": "Unread mail for ABV.bg and Gmail: read, archive, delete and reply from the toolbar. No passwords stored, no tracking, no third-party requests.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "mail-checker-abv-gmail@local.example",
+      "update_url": "https://woodybg.github.io/firefox-addons/updates.json",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
+    }
+  },
+  "icons": {
+    "48": "icons/icon-48.png",
+    "96": "icons/icon-96.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": [
+    "alarms",
+    "storage",
+    "notifications",
+    "menus",
+    "identity"
+  ],
+  "host_permissions": [
+    "https://mail.google.com/*",
+    "https://passport.abv.bg/*",
+    "https://apis.abv.bg/*",
+    "https://home.abv.bg/*",
+    "https://nm.abv.bg/*"
+  ],
+  "background": {
+    "scripts": [
+      "lib/util.js",
+      "lib/gmail.js",
+      "lib/gmailapi.js",
+      "lib/abv.js",
+      "lib/sound.js",
+      "background.js"
+    ]
+  },
+  "action": {
+    "default_title": "Mail Checker",
+    "default_icon": "icons/icon.svg",
+    "default_popup": "popup.html"
+  },
+  "sidebar_action": {
+    "default_title": "Mail",
+    "default_panel": "popup.html?view=sidebar",
+    "default_icon": "icons/icon.svg",
+    "open_at_install": false
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+M"
+      },
+      "description": "Open the mail popup"
+    },
+    "check-now": {
+      "description": "Check mail now"
+    },
+    "open-gmail": {
+      "description": "Open Gmail"
+    },
+    "toggle-dnd": {
+      "description": "Turn Do not disturb on or off"
+    }
+  },
+  "protocol_handlers": [
+    {
+      "protocol": "mailto",
+      "name": "Gmail (Mail Checker)",
+      "uriTemplate": "https://mail.google.com/mail/?extsrc=mailto&url=%s"
+    }
+  ],
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src data:; connect-src https://mail.google.com https://passport.abv.bg https://apis.abv.bg https://gmail.googleapis.com https://oauth2.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  }
+}

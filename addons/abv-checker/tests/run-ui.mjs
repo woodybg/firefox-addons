@@ -1,0 +1,272 @@
+import { chromium } from "/opt/node22/lib/node_modules/playwright/index.mjs";
+import fs from "node:fs";
+/* Popup and settings checks for ABV Checker 1.1, with screenshots.
+   Usage: node run-ui.mjs <screenshot folder> */
+const out = process.argv[2] || "/tmp/shots";
+fs.mkdirSync(out, { recursive: true });
+const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--allow-file-access-from-files"] });
+const results = [];
+const check = (c, n) => { results.push([!!c, n]); };
+const external = [];
+async function popupPage(opts, viewport) {
+  const page = await browser.newPage({ viewport: viewport || { width: 720, height: 560 }, colorScheme: (opts && opts.dark) ? "dark" : "light" });
+  page.on("pageerror", (e) => console.log("pageerror:", e.message));
+  page.on("console", (m) => { if (m.type() === "error" && !/ERR_FAILED|net::/.test(m.text())) console.log("console:", m.text()); });
+  await page.route("**/*", (r) => { const u = r.request().url(); if (!u.startsWith("file:") && !u.startsWith("data:") && !u.startsWith("about:")) { external.push(u); return r.abort(); } return r.continue(); });
+  await page.addInitScript({ path: "mock-browser.js" });
+  await page.addInitScript({ path: "fake-bg.js" });
+  if (opts && opts.options) await page.addInitScript(`browser.storage.local.set({ options: ${JSON.stringify(opts.options)} })`);
+  if (opts && opts.last) await page.addInitScript(`browser.storage.local.set({ lastAccount: ${JSON.stringify(opts.last)} })`);
+  await page.goto("file://" + process.cwd() + "/../src/popup.html" + ((opts && opts.query) || ""));
+  await page.waitForSelector(".row, .empty");
+  await page.waitForTimeout(150);
+  return page;
+}
+
+// 1. opens on one account, Checker Plus layout
+let p = await popupPage();
+await p.screenshot({ path: out + "/light-list.png" });
+check(await p.locator(".account-head").count() === 1, "opens on one account");
+check(await p.locator(".row").count() === 3, "3 email cards for that account");
+check((await p.textContent(".account-head")).includes("maria@abv.bg(6)"), "account bar shows address and count");
+check((await p.textContent("#folder-name")) === "Inbox", "title is the folder");
+check(await p.locator("#btn-account .avatar-img").count() === 1, "round account picture top right");
+check(await p.locator("button[title^=Archive], button[title^=Delete], .fab, button[title^='Report spam']").count() === 0, "no buttons ABV cannot do (delete, archive, spam, write)");
+await p.hover(".row >> nth=1");
+await p.waitForTimeout(100);
+check(await p.locator(".row >> nth=1 >> .quick button").count() === 3 && await p.locator(".row >> nth=1 >> .quick").isVisible(), "hover shows mark as read, snooze, open");
+await p.screenshot({ path: out + "/light-hover.png" });
+
+// account switcher
+await p.click("#btn-account");
+await p.waitForTimeout(100);
+await p.screenshot({ path: out + "/light-account-menu.png" });
+check(await p.locator(".am-item").count() === 6, "account menu: 2 accounts, all, snoozed, add, manage");
+check((await p.textContent(".acct-menu")).includes("ivan@abv.bg"), "other account listed with count");
+await p.click(".am-item >> text=ivan@abv.bg");
+await p.waitForTimeout(100);
+check((await p.textContent(".account-head")).includes("ivan@abv.bg") && await p.locator(".row").count() === 2, "clicking an address shows that mailbox");
+await p.keyboard.press("0");
+await p.waitForTimeout(100);
+check(await p.locator(".account-head").count() === 2 && await p.locator(".row").count() === 5 && await p.locator(".acct-mark").count() === 5, "0 shows all accounts, with a colour bar per account");
+await p.keyboard.press("1");
+await p.waitForTimeout(100);
+check((await p.textContent(".account-head")).includes("maria@abv.bg"), "1 switches to the first account");
+await p.close();
+
+// last account remembered
+p = await popupPage({ last: "abv:ivan@abv.bg" });
+check((await p.textContent(".account-head")).includes("ivan@abv.bg"), "popup reopens on the last account");
+await p.close();
+
+// 2. reading inside the popup
+p = await popupPage();
+await p.click(".row >> nth=0");
+await p.waitForSelector(".mail-frame");
+await p.waitForTimeout(200);
+await p.screenshot({ path: out + "/light-reading.png" });
+check((await p.textContent(".read-subject")).includes("Среща в събота"), "email opens inside the popup");
+const frameAttr = await p.getAttribute(".mail-frame", "sandbox");
+check(frameAttr === "allow-popups allow-popups-to-escape-sandbox", "email shown in a sandboxed frame without scripts");
+const srcdoc = await p.getAttribute(".mail-frame", "srcdoc");
+check(!/<script|alert\(1\)/.test(srcdoc) && /Content-Security-Policy/.test(srcdoc), "email cleaned, with its own security policy");
+check((await p.textContent(".images-bar")).includes("1 remote image"), "remote images hidden until asked");
+check(await p.locator(".att").count() === 1, "attachment listed");
+check(await p.locator("#reply-web").isVisible(), "reply bar underneath");
+let sent = await p.evaluate(() => window.__sent.filter((m) => m.type === "read"));
+check(sent.length === 1 && sent[0].markRead === false, "opening does not mark as read unless set");
+check((await p.textContent("#r-pos")) === "1 of 3", "position shown");
+await p.keyboard.press("j");
+await p.waitForTimeout(200);
+check((await p.textContent(".read-subject")).includes("Извлечението"), "J opens the next email");
+await p.keyboard.press("Shift+I");
+await p.waitForTimeout(300);
+check((await p.textContent(".read-subject")).includes("Книжен клуб") && (await p.textContent("#toast-text")) === "Marked as read", "mark as read moves on to the next email");
+await p.keyboard.press("Escape");
+await p.waitForTimeout(100);
+check(await p.locator(".row").count() === 2, "back to the list, read email gone");
+await p.click("#btn-refresh");
+await p.close();
+
+// reply on abv.bg
+p = await popupPage();
+await p.keyboard.press("j");
+await p.keyboard.press("Enter");
+await p.waitForSelector("#reply-web");
+await p.click("#reply-web");
+await p.waitForTimeout(100);
+check((await p.evaluate(() => window.__opened)).email === "maria@abv.bg", "reply opens that account on abv.bg");
+await p.close();
+
+// 3. snooze and undo
+p = await popupPage();
+await p.hover(".row >> nth=0");
+await p.click(".row >> nth=0 >> button[title^=Snooze]");
+await p.waitForTimeout(100);
+await p.screenshot({ path: out + "/light-snooze-menu.png" });
+await p.click(".menu-item >> text=Tomorrow");
+await p.waitForTimeout(200);
+check(await p.locator(".row").count() === 2 && (await p.textContent("#toast-text")).startsWith("Snoozed until"), "snooze hides the email");
+await p.keyboard.press("z");
+await p.waitForTimeout(300);
+check(await p.locator(".row").count() === 3, "Z undoes the snooze");
+await p.keyboard.press("j");
+await p.keyboard.press("b");
+await p.waitForTimeout(100);
+await p.click(".menu-item >> text=Next week");
+await p.waitForTimeout(200);
+await p.click("#btn-folder");
+await p.click(".menu-item >> text=Snoozed");
+await p.waitForTimeout(200);
+check(await p.locator(".row .snooze-until").count() === 1, "Snoozed list shows when it comes back");
+await p.close();
+
+// 4. other folder
+p = await popupPage();
+await p.click("#btn-folder");
+await p.waitForTimeout(100);
+await p.screenshot({ path: out + "/light-folder-menu.png" });
+await p.click(".menu-item >> text=Бюлетини");
+await p.waitForTimeout(200);
+check((await p.textContent("#folder-name")) === "Бюлетини" && (await p.textContent(".row")).includes("Хеликон"), "folder switcher shows another folder's new mail");
+await p.close();
+
+// 5. compact and dark
+p = await popupPage({ options: { density: "compact" } });
+await p.screenshot({ path: out + "/light-compact.png" });
+check(await p.evaluate(() => document.body.classList.contains("compact")), "compact view");
+await p.close();
+p = await popupPage({ dark: true });
+await p.screenshot({ path: out + "/dark-list.png" });
+const bg = await p.evaluate(() => getComputedStyle(document.querySelector(".row")).backgroundColor);
+check(bg === "rgb(35, 35, 38)", "dark mode follows the system");
+await p.click("#btn-account");
+await p.waitForTimeout(100);
+await p.screenshot({ path: out + "/dark-account-menu.png" });
+await p.keyboard.press("Escape");
+await p.click(".row >> nth=0");
+await p.waitForSelector(".mail-frame");
+await p.waitForTimeout(200);
+await p.screenshot({ path: out + "/dark-reading.png" });
+await p.keyboard.press("Escape");
+await p.keyboard.press("?");
+await p.screenshot({ path: out + "/dark-help.png" });
+await p.close();
+p = await popupPage({ dark: true, options: { density: "compact", popupView: "all" } });
+await p.screenshot({ path: out + "/dark-compact-all.png" });
+check(await p.locator(".account-head").count() === 2, "option: open on all accounts");
+await p.fill("#search", "слайдове").catch(async () => { await p.keyboard.press("/"); await p.fill("#search", "слайдове"); });
+await p.waitForTimeout(100);
+check(await p.locator(".row").count() === 1, "search filters to 1");
+await p.close();
+
+// account colour from the account's menu
+p = await popupPage();
+await p.click(".account-head button[title='More for this account']");
+await p.click(".menu-item >> text=Purple");
+await p.waitForTimeout(150);
+const col = await p.evaluate(() => getComputedStyle(document.querySelector("#btn-account .avatar-img")).backgroundColor);
+check(col === "rgb(138, 75, 214)", "account colour can be changed");
+await p.close();
+
+p = await popupPage({ query: "?view=sidebar" }, { width: 330, height: 700 });
+await p.screenshot({ path: out + "/sidebar.png" });
+await p.close();
+
+const OVERRIDE = () => { const o = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => {
+  if (m.type === "abvList") return ["maria@abv.bg", "ivan@abv.bg"]; return o(m); }; };
+const COLOR = "#c4407a";
+const COLOR_EMAIL = "ivan@abv.bg";
+// light/dark pill switch, Do not disturb bell and settings cog in the app bar
+for (const dark of [false, true]) {
+  const tp = await popupPage({ dark });
+  const name = dark ? "dark" : "light";
+  check((await tp.getAttribute("#btn-theme", "role")) === "switch", "theme control is a switch (" + name + ")");
+  check((await tp.getAttribute("#btn-theme", "aria-checked")) === String(dark), "switch shows the theme on screen when set to system (" + name + ")");
+  check(await tp.locator("#btn-dnd i.i-bell-off").count() === 1 && await tp.locator("#btn-dnd i.i-moon").count() === 0, "Do not disturb uses the bell, not the moon");
+  check(await tp.locator("#btn-settings i.i-gear").count() === 1, "settings button keeps the cog");
+  await tp.screenshot({ path: out + "/appbar-" + name + ".png", clip: { x: 0, y: 0, width: 720, height: 120 } });
+  await tp.click("#btn-theme");
+  await tp.waitForTimeout(250);
+  const flipped = dark ? "light" : "dark";
+  check((await tp.evaluate(() => document.documentElement.dataset.theme)) === flipped, "one click switches system " + name + " to " + flipped);
+  check((await tp.getAttribute("#btn-theme", "aria-checked")) === String(!dark), "knob moves after click (" + name + ")");
+  const st = await tp.evaluate(() => browser.storage.local.get("options"));
+  check(st.options && st.options.theme === flipped, "theme saved as " + flipped);
+  check(await tp.isHidden("#menu") && await tp.locator(".row").count() > 0, "popup stays open, no menu or settings page");
+  await tp.focus("#btn-theme");
+  await tp.keyboard.press("Space");
+  await tp.waitForTimeout(250);
+  check((await tp.evaluate(() => document.documentElement.dataset.theme)) === name, "Space flips it back");
+  await tp.close();
+}
+
+// settings page: sidebar with one category at a time
+async function settingsPage(dark, width) {
+  const op = await browser.newPage({ viewport: { width: width || 1100, height: 820 }, colorScheme: dark ? "dark" : "light" });
+  op.on("pageerror", (e) => { settingsErrors.push(e.message); console.log("options pageerror:", e.message); });
+  await op.route("**/*", (r) => { const u = r.request().url(); if (!u.startsWith("file:") && !u.startsWith("data:")) return r.abort(); return r.continue(); });
+  await op.addInitScript({ path: "mock-browser.js" });
+  await op.addInitScript({ path: "fake-bg.js" });
+  await op.addInitScript(OVERRIDE);
+  await op.goto("file://" + process.cwd() + "/../src/options.html");
+  await op.waitForTimeout(600);
+  return op;
+}
+const settingsErrors = [];
+const CATS = ["Accounts", "Appearance", "Notifications", "Sound", "Shortcuts", "Backup", "Privacy"];
+let op = await settingsPage(false);
+check(JSON.stringify(await op.locator(".side button").allTextContents()) === JSON.stringify(CATS), "sidebar categories in order");
+check(await op.locator("section[data-section]:visible").count() === 1 && await op.isVisible("[data-section=accounts]"), "opens on Accounts only");
+check(await op.locator("details:not([open])").count() === await op.locator("details").count(), "Learn more and Advanced start closed");
+check(await op.locator("main p.help, main span.help").evaluateAll((ns) => ns.every((n) => n.textContent.trim().split(/\s+/).length <= 12)), "help lines are 12 words or fewer");
+check(await op.locator(".lbl > span:first-child, .lbl > b").evaluateAll((ns) => ns.every((n) => n.textContent.trim().split(/\s+/).length <= 6)), "labels are short");
+check(await op.locator("#abv-list .acct-row").count() >= 1 && await op.locator("#abv-list .acct-row .dot").count() >= 1, "accounts listed with colour dot");
+check(await op.isVisible("#btn-add-account") && await op.isHidden("#add-panel"), "one Add account button, form hidden");
+await op.screenshot({ path: out + "/settings-accounts-light.png" });
+await op.click("#btn-add-account");
+check(await op.isVisible("#abv-email") && await op.isVisible("#abv-pass"), "Add account shows the form");
+await op.screenshot({ path: out + "/settings-add-light.png" });
+await op.click("#add-cancel");
+await op.click(".side button:has-text('Appearance')");
+check(await op.isVisible("[data-section=appearance]") && await op.isHidden("[data-section=accounts]"), "switching category shows only that one");
+const firstRow = await op.locator("[data-section=appearance] .row >> nth=0").textContent();
+check(firstRow.includes("Theme"), "Theme is first in Appearance");
+await op.screenshot({ path: out + "/settings-appearance-light.png" });
+await op.click("[data-theme-set=dark]");
+await op.waitForTimeout(200);
+let so = await op.evaluate(() => browser.storage.local.get("options"));
+check(so.options.theme === "dark" && (await op.evaluate(() => document.documentElement.dataset.theme)) === "dark", "Theme Dark saves and applies");
+check((await op.getAttribute("[data-theme-set=dark]", "aria-pressed")) === "true", "segmented control marks Dark");
+await op.click("[data-section=appearance] label.row:has-text('Show previews')");
+await op.waitForTimeout(200);
+so = await op.evaluate(() => browser.storage.local.get("options"));
+check(so.options.showSnippet === false, "clicking a switch row saves it");
+await op.selectOption("[data-opt=density]", "compact");
+await op.selectOption("#account-colors .color-row >> nth=1 >> select", COLOR);
+await op.click(".side button:has-text('Sound')");
+await op.selectOption("[data-opt=sound]", "bell");
+await op.waitForTimeout(250);
+so = await op.evaluate(() => browser.storage.local.get("options"));
+check(so.options.sound === "bell" && so.options.density === "compact", "options page saves changes");
+check(so.options.accountColors[COLOR_EMAIL] === COLOR, "account colour saved");
+await op.click(".side button:has-text('Notifications')");
+await op.screenshot({ path: out + "/settings-notifications-dark.png" });
+await op.close();
+for (const w of [900, 1300]) {
+  op = await settingsPage(true, w);
+  check(await op.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "no sideways scroll at " + w + "px");
+  if (w === 1300) {
+    await op.screenshot({ path: out + "/settings-accounts-dark.png" });
+    await op.click(".side button:has-text('Appearance')");
+    await op.screenshot({ path: out + "/settings-appearance-dark.png" });
+  }
+  await op.close();
+}
+check(settingsErrors.length === 0, "no script errors on the settings page: " + settingsErrors.join(" | "));
+await browser.close();
+let fail = 0;
+for (const [okk, n] of results) { if (!okk) fail++; console.log((okk ? "PASS " : "FAIL ") + n); }
+console.log(`${results.length - fail} passed, ${fail} failed`);
+console.log("real network requests attempted:", external.length ? [...new Set(external)] : "none");
+process.exit(fail ? 1 : 0);
