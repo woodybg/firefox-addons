@@ -3,18 +3,14 @@
     "mail-checker-abv-gmail@local.example": {
       "updates": [
         {
-          "version": "2.2.1",
-          "update_link": "https://woodybg.github.io/firefox-addons/mail-checker-2.2.1.xpi"
+          "version": "2.2.6",
+          "update_link": "https://woodybg.github.io/firefox-addons/mail-checker-2.2.6.xpi",
+          "update_hash": "sha256:920046abc7cc88ce93cdfe3b4e293e58111771156a797b2ed344caf9673b0e5e"
         }
       ]
     },
     "abv-checker@local.example": {
-      "updates": [
-        {
-          "version": "1.0.1",
-          "update_link": "https://woodybg.github.io/firefox-addons/abv-checker-1.0.1.xpi"
-        }
-      ]
+      "updates": []
     }
   }
 }
