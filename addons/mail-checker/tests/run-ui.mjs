@@ -1,0 +1,353 @@
+import { chromium } from "/opt/node22/lib/node_modules/playwright/index.mjs";
+import fs from "node:fs";
+const out = process.argv[2] || "/tmp/shots";
+fs.mkdirSync(out, { recursive: true });
+const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--allow-file-access-from-files"] });
+const results = [];
+const check = (c, n) => { results.push([!!c, n]); };
+const errors = [];
+async function popupPage(opts, viewport) {
+  const page = await browser.newPage({ viewport: viewport || { width: 720, height: 560 }, colorScheme: (opts && opts.dark) ? "dark" : "light" });
+  const ext = [];
+  page.on("pageerror", (e) => { errors.push(e.message); console.log("pageerror:", e.message); });
+  page.on("console", (m) => { if (m.type() === "error") console.log("console:", m.text()); });
+  await page.route("**/*", (r) => { const u = r.request().url(); if (!u.startsWith("file:") && !u.startsWith("data:") && !u.startsWith("about:")) { ext.push(u); return r.abort(); } return r.continue(); });
+  await page.addInitScript({ path: "mock-browser.js" });
+  await page.addInitScript({ path: "fake-bg.js" });
+  if (opts && opts.options) await page.addInitScript(`browser.storage.local.set({ options: ${JSON.stringify(opts.options)} })`);
+  await page.goto("file://" + process.cwd() + "/../src/popup.html" + ((opts && opts.query) || ""));
+  await page.waitForSelector(".row");
+  page.__ext = ext;
+  return page;
+}
+const settle = (p, ms) => p.waitForTimeout(ms || 350);
+
+// 1. opens on one account, laid out like Checker Plus
+let p = await popupPage();
+check(await p.locator(".row").count() === 3, "opens on one mailbox (3 emails of the first account with mail)");
+check(await p.locator(".account-head").count() === 1, "one account bar in single-account view");
+check((await p.textContent(".account-head .account-count")) === "(14)", "account bar shows address and (count)");
+check((await p.textContent("#btn-account")) === "M", "account picture in the top-right shows the initial");
+check(await p.locator(".row .avatar-img").count() === 3, "every email has a sender picture");
+check((await p.textContent("#status")).startsWith("21 unread"), "total unread in status bar");
+await p.hover(".row >> nth=1");
+await settle(p, 500);
+await p.screenshot({ path: out + "/1-list-hover.png" });
+check(await p.locator(".row >> nth=1 >> .quick button").count() === 5, "hover shows archive, delete, read, snooze, spam");
+check(await p.locator(".row >> nth=1 >> .row-star.on").count() === 1, "star button on each card, filled when starred");
+// 2. account menu
+await p.click("#btn-account");
+await settle(p, 400);
+await p.screenshot({ path: out + "/2-account-menu.png" });
+check(await p.locator(".am-item", { hasText: "@" }).count() === 3, "account menu lists every account");
+check(await p.locator(".am-item.current", { hasText: "maria.petrova@gmail.com" }).count() === 1, "current account marked");
+check((await p.textContent(".am-item:has-text('maria.work@gmail.com') .am-count")) === "2", "unread count next to each account");
+check(await p.locator(".am-open").count() === 1 && await p.locator(".am-item", { hasText: "Add another Google account" }).count() === 1, "Open in Gmail and Add account in the menu");
+await p.locator(".am-item", { hasText: "maria.work@gmail.com" }).click();
+await settle(p, 300);
+check(await p.isHidden("#acct-menu"), "menu closes after picking");
+check(await p.locator(".row").count() === 2 && (await p.textContent(".account-name")) === "maria.work@gmail.com", "clicking an account switches to that mailbox");
+const last = await p.evaluate(() => browser.storage.local.get("lastAccount"));
+check(last.lastAccount === "gmail:maria.work@gmail.com", "last mailbox remembered");
+// no-setup account: no undo for archive
+const workRow = p.locator(".row", { hasText: "Stefan Kolev" });
+await workRow.hover();
+await settle(p, 300);
+await workRow.locator("button[aria-label='Archive (E)']").click();
+await settle(p, 400);
+check(await p.isHidden("#toast-undo"), "no Undo for archive on a no-setup account");
+await p.keyboard.press("1");
+await settle(p, 300);
+check((await p.textContent(".account-name")) === "maria.petrova@gmail.com", "key 1 switches to the first account");
+// 3. keyboard open
+await p.keyboard.press("j");
+await p.keyboard.press("Enter");
+await p.waitForSelector("iframe.mail-frame");
+await settle(p, 500);
+await p.screenshot({ path: out + "/3-reading.png" });
+check(await p.isHidden("#pane-list"), "reading replaces the list");
+check((await p.textContent("#r-pos")) === "1 of 3", "position shown in reading toolbar");
+check(await p.locator(".images-bar").count() === 1, "remote images held back with a Load images bar");
+const sandbox = await p.getAttribute("iframe.mail-frame", "sandbox");
+check(sandbox === "allow-popups allow-popups-to-escape-sandbox", "frame sandbox has no allow-scripts / allow-same-origin");
+const srcdoc = await p.getAttribute("iframe.mail-frame", "srcdoc");
+check(!srcdoc.includes("tracker.example") && !srcdoc.includes("cdn.example"), "no remote image URL in frame before Load images");
+check(await p.locator(".thread-item").count() === 3, "thread shows 3 messages");
+check(await p.locator(".att-name").textContent() === "route-map.pdf", "attachment listed");
+check(p.__ext.length === 0, "no remote request while reading: " + p.__ext.join(","));
+await p.click(".images-bar button");
+await settle(p);
+const srcdoc2 = await p.getAttribute("iframe.mail-frame", "srcdoc");
+check(srcdoc2.includes("cdn.example/banner.png") && srcdoc2.includes('referrerpolicy="no-referrer"'), "Load images puts images back, no referrer");
+// 4. quick reply
+await p.keyboard.press("r");
+await settle(p, 200);
+check(await p.locator(".quick-reply.active").count() === 1, "R opens the quick reply box");
+check((await p.textContent(".qr-to")) === "To georgi@example.com", "quick reply shows the recipient");
+await p.keyboard.type("Yes, see you at 7:30!");
+await settle(p, 100);
+await p.screenshot({ path: out + "/4-quick-reply.png" });
+await p.keyboard.press("Control+Enter");
+await settle(p);
+let sent = await p.evaluate(() => window.__sent);
+check(sent && sent.draft.threadId === "19a0000000000001" && sent.draft.inReplyTo === "<x@example.com>" && sent.draft.subject === "Re: Plans for Saturday"
+  && sent.draft.to === "georgi@example.com" && sent.draft.body.startsWith("Yes, see you at 7:30!") && sent.draft.body.includes("> Hi Maria"), "quick reply sent in thread with quote");
+await p.click("#qr-text");
+await p.keyboard.type("Longer answer");
+await p.click(".qr-buttons button[aria-label='Open the full editor']");
+await p.waitForSelector("form.composer");
+const toVal = await p.inputValue("form.composer .c-row:nth-child(2) input");
+check(toVal === "georgi@example.com", "full editor To filled");
+check((await p.inputValue("textarea.c-body")).startsWith("Longer answer"), "full editor keeps the quick reply text");
+await p.keyboard.press("Escape");
+await settle(p, 200);
+check(await p.locator("iframe.mail-frame").count() === 1, "Esc in the editor goes back to the email");
+// 5. archive with undo (Google sign-in account)
+await p.keyboard.press("e");
+await settle(p, 500);
+let acts = await p.evaluate(() => window.__actions);
+const arch = acts && acts.filter((x) => x.accountId.includes("petrova"));
+check(arch && arch[0].action === "archive", "E archives");
+check(await p.isVisible("#toast-undo"), "Undo offered after archive");
+await p.keyboard.press("z");
+await settle(p, 400);
+acts = await p.evaluate(() => window.__actions);
+check(acts.some((x) => x.action === "inbox"), "Z undoes archive (moves back to Inbox)");
+await p.keyboard.press("Escape");
+await settle(p);
+// 6. snooze
+await p.click(".row >> nth=0", { position: { x: 120, y: 40 } });
+await p.waitForSelector("iframe.mail-frame");
+await p.keyboard.press("b");
+await settle(p, 200);
+check(await p.locator(".menu-item").count() === 4, "B opens the snooze menu with 4 times");
+await p.locator(".menu-item", { hasText: "Tomorrow" }).click();
+await settle(p, 400);
+const sn = await p.evaluate(() => window.__snoozed);
+check(sn && sn.length === 1 && sn[0].until > Date.now() + 3600000, "snooze sent with a future time");
+await p.keyboard.press("Escape");
+await p.click("#btn-label");
+await p.locator(".menu-item", { hasText: "Snoozed" }).click();
+await settle(p, 300);
+check(await p.locator(".row .snooze-until").count() === 1, "Snoozed view lists the email with its time");
+// 7. label switching
+await p.keyboard.press("1");
+await settle(p, 300);
+check((await p.textContent("#label-name")) === "Inbox, Starred", "title shows the watched labels");
+await p.click("#btn-label");
+await p.locator(".menu-item", { hasText: "Starred" }).click();
+await settle(p, 400);
+const views = await p.evaluate(() => window.__views);
+check(views && views[0].label === "starred" && views[0].accountId === "gmail:maria.petrova@gmail.com", "label switch asks for that label");
+check((await p.textContent("#label-name")) === "Starred", "title shows Starred");
+await p.keyboard.press("0");
+await settle(p, 300);
+check((await p.textContent("#label-name")) === "All inboxes" && await p.locator(".account-head").count() === 3, "0 shows all accounts together");
+// 8. help
+await p.keyboard.press("?");
+await settle(p, 200);
+await p.screenshot({ path: out + "/6-help.png" });
+await p.close();
+
+// dark: list, account menu, compact, reading, search
+p = await popupPage({ dark: true });
+await settle(p, 400);
+await p.screenshot({ path: out + "/7-dark-list.png" });
+await p.click("#btn-account");
+await settle(p, 400);
+await p.screenshot({ path: out + "/7b-dark-account-menu.png" });
+await p.keyboard.press("Escape");
+await p.click("#btn-view");
+await p.locator(".menu-item", { hasText: "Compact" }).click();
+await settle(p, 300);
+check(await p.evaluate(() => document.body.classList.contains("compact")), "Compact density applies");
+let saved = await p.evaluate(() => browser.storage.local.get("options"));
+check(saved.options && saved.options.density === "compact", "density is saved");
+await p.hover(".row >> nth=0");
+await settle(p, 400);
+await p.screenshot({ path: out + "/8-dark-compact.png" });
+await p.click(".row >> nth=0", { position: { x: 120, y: 20 } });
+await p.waitForSelector("iframe.mail-frame");
+await settle(p, 500);
+await p.screenshot({ path: out + "/9-dark-reading.png" });
+await p.keyboard.press("Escape");
+await p.keyboard.press("/");
+await p.keyboard.type("statement");
+await settle(p, 100);
+check(await p.locator(".row").count() === 1, "search filters to 1");
+await p.keyboard.press("Escape");
+await settle(p, 100);
+check(await p.isHidden("#searchbar") && await p.locator(".row").count() === 3, "Esc closes search");
+await p.click("#btn-view");
+await p.locator(".menu-item", { hasText: "Show all accounts together" }).click();
+await settle(p, 300);
+saved = await p.evaluate(() => browser.storage.local.get("options"));
+check(saved.options.popupView === "all" && await p.locator(".account-head").count() === 3, "all-accounts view can be the default");
+await p.click("#btn-dnd");
+await settle(p, 200);
+await p.screenshot({ path: out + "/10-dnd-menu.png" });
+await p.close();
+
+// sidebar
+p = await popupPage({ query: "?view=sidebar" }, { width: 330, height: 700 });
+await p.click(".row >> nth=1", { position: { x: 80, y: 30 } });
+await p.waitForSelector("iframe.mail-frame");
+await settle(p, 400);
+await p.screenshot({ path: out + "/11-sidebar-reading.png" });
+await p.close();
+
+const OVERRIDE = () => { const o = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => {
+  if (m.type === "apiList") return ["maria.petrova@gmail.com"]; if (m.type === "abvList") return ["maria@abv.bg"]; if (m.type === "apiRedirect") return "https://8f2c1d0e9a.extensions.allizom.org/"; return o(m); }; };
+const COLOR = "#8a4bd6";
+const COLOR_EMAIL = "maria.work@gmail.com";
+// light/dark pill switch, Do not disturb bell and settings cog in the app bar
+for (const dark of [false, true]) {
+  const tp = await popupPage({ dark });
+  const name = dark ? "dark" : "light";
+  check((await tp.getAttribute("#btn-theme", "role")) === "switch", "theme control is a switch (" + name + ")");
+  check((await tp.getAttribute("#btn-theme", "aria-checked")) === String(dark), "switch shows the theme on screen when set to system (" + name + ")");
+  check(await tp.locator("#btn-dnd i.i-bell-off").count() === 1 && await tp.locator("#btn-dnd i.i-moon").count() === 0, "Do not disturb uses the bell, not the moon");
+  check(await tp.locator("#btn-settings i.i-gear").count() === 1, "settings button keeps the cog");
+  await tp.screenshot({ path: out + "/appbar-" + name + ".png", clip: { x: 0, y: 0, width: 720, height: 120 } });
+  await tp.click("#btn-theme");
+  await tp.waitForTimeout(250);
+  const flipped = dark ? "light" : "dark";
+  check((await tp.evaluate(() => document.documentElement.dataset.theme)) === flipped, "one click switches system " + name + " to " + flipped);
+  check((await tp.getAttribute("#btn-theme", "aria-checked")) === String(!dark), "knob moves after click (" + name + ")");
+  const st = await tp.evaluate(() => browser.storage.local.get("options"));
+  check(st.options && st.options.theme === flipped, "theme saved as " + flipped);
+  check(await tp.isHidden("#menu") && await tp.locator(".row").count() > 0, "popup stays open, no menu or settings page");
+  await tp.focus("#btn-theme");
+  await tp.keyboard.press("Space");
+  await tp.waitForTimeout(250);
+  check((await tp.evaluate(() => document.documentElement.dataset.theme)) === name, "Space flips it back");
+  await tp.close();
+}
+
+// subject of an open email opens that same email in Gmail (like Checker Plus)
+{
+  const hp = await popupPage();
+  const opens = () => hp.evaluate(() => window.__opens || []);
+  const last = async () => { const o = await opens(); return o[o.length - 1]; };
+  const EXACT = "https://mail.google.com/mail/?authuser=x#all/19a0000000000001";
+  await hp.click(".row >> nth=0", { position: { x: 120, y: 40 } });
+  await hp.waitForSelector("iframe.mail-frame");
+  check((await opens()).length === 0, "clicking a card in the list still opens it in the popup, not Gmail");
+  const link = hp.locator(".read-head a.read-subject-link");
+  check(await link.count() === 1, "open email's subject is a link");
+  check((await link.getAttribute("href")) === EXACT, "subject links to that exact email, not the inbox");
+  check((await link.getAttribute("title")) === "Open in Gmail", "subject tooltip says Open in Gmail");
+  check(await hp.locator(".read-head .read-from a").count() === 0, "sender line stays plain text, address can be selected");
+  check(await link.evaluate((a) => getComputedStyle(a.querySelector("i.i-open")).opacity) === "0", "open-in-tab glyph hidden until hover");
+  await link.hover();
+  await settle(hp, 250);
+  check(await link.evaluate((a) => getComputedStyle(a.querySelector("i.i-open")).opacity) === "1", "hover shows the open-in-tab glyph");
+  check(await link.evaluate((a) => getComputedStyle(a.querySelector(".read-subject-text")).textDecorationLine) === "underline", "hover underlines the subject");
+  await hp.screenshot({ path: out + "/subject-hover.png" });
+  await link.click();
+  await settle(hp, 150);
+  let o = await last();
+  check(o && o.url === EXACT && o.background === false, "click opens the exact email in Gmail");
+  await link.click({ modifiers: ["Control"] });
+  await settle(hp, 150);
+  o = await last();
+  check((await opens()).length === 2 && o.url === EXACT && o.background === true, "Ctrl+click opens it in a background tab");
+  await link.click({ button: "middle" });
+  await settle(hp, 150);
+  o = await last();
+  check((await opens()).length === 3 && o.background === true, "middle-click opens it in a background tab");
+  check(hp.url().startsWith("file:"), "popup did not navigate away");
+  await link.focus();
+  await hp.keyboard.press("Enter");
+  await settle(hp, 150);
+  o = await last();
+  check((await opens()).length === 4 && o.url === EXACT && o.background === false, "Enter on the subject opens it");
+  await link.focus();
+  await hp.keyboard.press("Space");
+  await settle(hp, 150);
+  o = await last();
+  check((await opens()).length === 5 && o.url === EXACT, "Space on the subject opens it");
+  await hp.keyboard.press("Escape");
+  await settle(hp, 200);
+  await hp.keyboard.press("2");
+  await settle(hp, 300);
+  await hp.click(".row >> nth=0", { position: { x: 120, y: 40 } });
+  await hp.waitForSelector(".read-head a.read-subject-link");
+  check((await hp.getAttribute(".read-head a.read-subject-link", "href")) === "https://mail.google.com/mail/u/1/#all/18c2000000000001", "no-setup account links to the same email in its own u/1 mailbox");
+  await hp.close();
+  const cp = await popupPage();
+  await cp.click("#btn-compose");
+  await cp.waitForSelector("form.composer");
+  check(await cp.locator(".read-head a.read-subject-link").count() === 0, "compose header is not a link");
+  await cp.close();
+}
+
+// settings page: sidebar with one category at a time
+async function settingsPage(dark, width) {
+  const op = await browser.newPage({ viewport: { width: width || 1100, height: 820 }, colorScheme: dark ? "dark" : "light" });
+  op.on("pageerror", (e) => { settingsErrors.push(e.message); console.log("options pageerror:", e.message); });
+  await op.route("**/*", (r) => { const u = r.request().url(); if (!u.startsWith("file:") && !u.startsWith("data:")) return r.abort(); return r.continue(); });
+  await op.addInitScript({ path: "mock-browser.js" });
+  await op.addInitScript({ path: "fake-bg.js" });
+  await op.addInitScript(OVERRIDE);
+  await op.goto("file://" + process.cwd() + "/../src/options.html");
+  await op.waitForTimeout(600);
+  return op;
+}
+const settingsErrors = [];
+const CATS = ["Accounts", "Appearance", "Notifications", "Sound", "Shortcuts", "Backup", "Privacy"];
+let op = await settingsPage(false);
+check(JSON.stringify(await op.locator(".side button").allTextContents()) === JSON.stringify(CATS), "sidebar categories in order");
+check(await op.locator("section[data-section]:visible").count() === 1 && await op.isVisible("[data-section=accounts]"), "opens on Accounts only");
+check(await op.locator("details:not([open])").count() === await op.locator("details").count(), "Learn more and Advanced start closed");
+check(await op.locator("main p.help, main span.help").evaluateAll((ns) => ns.every((n) => n.textContent.trim().split(/\s+/).length <= 12)), "help lines are 12 words or fewer");
+check(await op.locator(".lbl > span:first-child, .lbl > b").evaluateAll((ns) => ns.every((n) => n.textContent.trim().split(/\s+/).length <= 6)), "labels are short");
+check(await op.locator("#abv-list .acct-row").count() >= 1 && await op.locator("#abv-list .acct-row .dot").count() >= 1, "accounts listed with colour dot");
+check(await op.isVisible("#btn-add-account") && await op.isHidden("#add-panel"), "one Add account button, form hidden");
+await op.screenshot({ path: out + "/settings-accounts-light.png" });
+await op.click("#btn-add-account");
+check(await op.isVisible("#abv-email") && await op.isVisible("#abv-pass"), "Add account shows the form");
+await op.screenshot({ path: out + "/settings-add-light.png" });
+await op.click("#add-cancel");
+await op.click(".side button:has-text('Appearance')");
+check(await op.isVisible("[data-section=appearance]") && await op.isHidden("[data-section=accounts]"), "switching category shows only that one");
+const firstRow = await op.locator("[data-section=appearance] .row >> nth=0").textContent();
+check(firstRow.includes("Theme"), "Theme is first in Appearance");
+await op.screenshot({ path: out + "/settings-appearance-light.png" });
+await op.click("[data-theme-set=dark]");
+await op.waitForTimeout(200);
+let so = await op.evaluate(() => browser.storage.local.get("options"));
+check(so.options.theme === "dark" && (await op.evaluate(() => document.documentElement.dataset.theme)) === "dark", "Theme Dark saves and applies");
+check((await op.getAttribute("[data-theme-set=dark]", "aria-pressed")) === "true", "segmented control marks Dark");
+await op.click("[data-section=appearance] label.row:has-text('Show previews')");
+await op.waitForTimeout(200);
+so = await op.evaluate(() => browser.storage.local.get("options"));
+check(so.options.showSnippet === false, "clicking a switch row saves it");
+await op.selectOption("[data-opt=density]", "compact");
+await op.selectOption("#account-colors .color-row >> nth=1 >> select", COLOR);
+await op.click(".side button:has-text('Sound')");
+await op.selectOption("[data-opt=sound]", "bell");
+await op.waitForTimeout(250);
+so = await op.evaluate(() => browser.storage.local.get("options"));
+check(so.options.sound === "bell" && so.options.density === "compact", "options page saves changes");
+check(so.options.accountColors[COLOR_EMAIL] === COLOR, "account colour saved");
+await op.click(".side button:has-text('Notifications')");
+await op.screenshot({ path: out + "/settings-notifications-dark.png" });
+await op.close();
+for (const w of [900, 1300]) {
+  op = await settingsPage(true, w);
+  check(await op.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "no sideways scroll at " + w + "px");
+  if (w === 1300) {
+    await op.screenshot({ path: out + "/settings-accounts-dark.png" });
+    await op.click(".side button:has-text('Appearance')");
+    await op.screenshot({ path: out + "/settings-appearance-dark.png" });
+  }
+  await op.close();
+}
+check(settingsErrors.length === 0, "no script errors on the settings page: " + settingsErrors.join(" | "));
+await browser.close();
+check(errors.length === 0, "no script errors on any page: " + errors.join(" | "));
+let fail = 0;
+for (const [okk, n] of results) { if (!okk) fail++; console.log((okk ? "PASS " : "FAIL ") + n); }
+console.log(`${results.length - fail} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

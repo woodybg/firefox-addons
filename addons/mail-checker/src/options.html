@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Mail Checker Settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <nav class="side" aria-label="Settings">
+    <div class="side-title">Mail Checker</div>
+    <button type="button" data-cat="accounts">Accounts</button>
+    <button type="button" data-cat="appearance">Appearance</button>
+    <button type="button" data-cat="notifications">Notifications</button>
+    <button type="button" data-cat="sound">Sound</button>
+    <button type="button" data-cat="shortcuts">Shortcuts</button>
+    <button type="button" data-cat="backup">Backup</button>
+    <button type="button" data-cat="privacy">Privacy</button>
+  </nav>
+  <main>
+    <div class="page">
+    <div id="perm-section" class="warn" hidden>
+      <div class="lbl"><b>Site access needed</b><p class="help">Firefox hasn't let this add-on read Gmail and ABV yet.</p></div>
+      <button type="button" id="grant" class="primary">Allow access</button>
+    </div>
+
+    <!-- ===== Accounts ===== -->
+    <section data-section="accounts">
+      <h1>Accounts</h1>
+      <div id="gmail-accounts" class="accounts"></div>
+      <ul id="abv-list" class="accounts"></ul>
+      <p id="acct-empty" class="note" hidden>No accounts yet.</p>
+      <div class="buttons"><button type="button" id="btn-add-account" class="primary" aria-expanded="false">Add account</button></div>
+
+      <div id="add-panel" class="add-panel" hidden>
+        <div class="row">
+          <div class="lbl"><span>Gmail account</span><p class="help">Sign in to it on Google, then it appears here.</p></div>
+          <div class="ctl"><button type="button" id="add-gmail">Sign in to Google</button></div>
+        </div>
+        <form id="abv-form" autocomplete="off">
+          <label class="row"><span class="lbl"><span>ABV address</span></span>
+            <input type="email" id="abv-email" placeholder="name@abv.bg" required maxlength="254" spellcheck="false"></label>
+          <label class="row"><span class="lbl"><span>ABV password</span><span class="help">Sent once to ABV, never saved.</span></span>
+            <input type="password" id="abv-pass" required maxlength="256" autocomplete="new-password"></label>
+          <div class="row" id="captcha-row" hidden>
+            <div class="lbl"><span>Code from the picture</span></div>
+            <div class="captcha">
+              <img id="captcha-img" alt="Security code from ABV">
+              <input type="text" id="abv-captcha" maxlength="32" autocomplete="off" spellcheck="false" aria-label="Code from the picture">
+            </div>
+          </div>
+          <div class="buttons">
+            <button type="submit" id="abv-add" class="primary">Add ABV account</button>
+            <button type="button" id="add-cancel">Cancel</button>
+            <span id="abv-msg" class="msg" role="status"></span>
+          </div>
+        </form>
+      </div>
+
+      <h2>Checking</h2>
+      <label class="row"><span class="lbl"><span>Check for new mail every</span></span>
+        <select data-opt="intervalMin" data-type="num">
+          <option value="1">1 minute</option><option value="2">2 minutes</option><option value="5">5 minutes</option>
+          <option value="10">10 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option>
+          <option value="60">1 hour</option><option value="120">2 hours</option>
+        </select></label>
+      <label class="row"><span class="lbl"><span>Check Gmail</span><span class="help">Uses the Google accounts signed in to Firefox.</span></span>
+        <input type="checkbox" class="switch" data-opt="gmailEnabled"></label>
+      <label class="row"><span class="lbl"><span>Gmail accounts to look for</span></span>
+        <select data-opt="gmailMaxAccounts" data-type="num">
+          <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+          <option value="5">5</option><option value="10">10</option>
+        </select></label>
+      <label class="row"><span class="lbl"><span>Don't count ABV Spam</span></span>
+        <input type="checkbox" class="switch" data-opt="abvExcludeSpam"></label>
+      <label class="row"><span class="lbl"><span>Don't count ABV Trash</span></span>
+        <input type="checkbox" class="switch" data-opt="abvExcludeTrash"></label>
+      <details class="more">
+        <summary>Learn more</summary>
+        <p>Gmail without setup uses the Google accounts you are signed in to in this Firefox profile. Nothing is stored. Reading, archive, delete, spam and star use the same requests as the Gmail page; the add-on checks each one worked and tells you if not.</p>
+        <p>Your ABV password is sent once, directly to ABV (passport.abv.bg), and is never saved. ABV gives back a sign-in key that stays on this computer only, like ABV's own phone app.</p>
+      </details>
+
+      <details class="more advanced">
+        <summary>Advanced: Google sign-in (optional)</summary>
+        <p>Lets you reply and write emails in the popup, using the official Gmail API. Needs your own free Google Client ID.</p>
+        <details class="more">
+          <summary>How to make a Client ID (about 10 minutes)</summary>
+          <ol>
+            <li>Open <b>console.cloud.google.com</b> and create a project (any name).</li>
+            <li>Go to <b>APIs and Services, Library</b>, search for <b>Gmail API</b> and click <b>Enable</b>.</li>
+            <li>Go to <b>Google Auth Platform</b>. Under <b>Branding</b>, enter an app name and your email. Under <b>Audience</b>, choose <b>External</b> and add your own Gmail address as a test user.</li>
+            <li>Under <b>Data access</b>, add the scope <code>https://www.googleapis.com/auth/gmail.modify</code>.</li>
+            <li>Under <b>Clients</b>, click <b>Create client</b>, choose <b>Web application</b>, and add this exact address under <b>Authorized redirect URIs</b>:
+              <div class="copy"><code id="redirect-url"></code> <button type="button" id="copy-redirect">Copy</button></div></li>
+            <li>Copy the Client ID (it ends in <code>.apps.googleusercontent.com</code>) and paste it below. There is no secret to copy.</li>
+          </ol>
+          <p>While the app is in Testing, Google asks you to allow it again about once a week. The popup then shows "Google sign-in needed".</p>
+          <p>It asks only for gmail.modify (read, change labels, move to Trash, send). It cannot delete mail permanently. The key lasts one hour and stays in memory only. Removing an account also cancels the key at Google.</p>
+        </details>
+        <label class="row"><span class="lbl"><span>Client ID</span><span id="client-msg" class="msg"></span></span>
+          <input type="text" id="client-id" spellcheck="false" autocomplete="off" placeholder="1234-abc.apps.googleusercontent.com"></label>
+        <ul id="api-list" class="accounts"></ul>
+        <div class="buttons">
+          <button type="button" id="api-add">Sign in with Google</button>
+          <span id="api-msg" class="msg" role="status"></span>
+        </div>
+      </details>
+    </section>
+
+    <!-- ===== Appearance ===== -->
+    <section data-section="appearance" hidden>
+      <h1>Appearance</h1>
+      <div class="row"><div class="lbl"><span>Theme</span></div>
+        <div class="seg" role="group" aria-label="Theme">
+          <button type="button" data-theme-set="system">System</button>
+          <button type="button" data-theme-set="light">Light</button>
+          <button type="button" data-theme-set="dark">Dark</button>
+        </div></div>
+      <label class="row"><span class="lbl"><span>Density</span></span>
+        <select data-opt="density"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></label>
+      <label class="row"><span class="lbl"><span>Show previews</span></span>
+        <input type="checkbox" class="switch" data-opt="showSnippet"></label>
+      <label class="row"><span class="lbl"><span>Popup opens on</span></span>
+        <select data-opt="popupView"><option value="single">Last account I looked at</option><option value="all">All accounts together</option></select></label>
+      <label class="row"><span class="lbl"><span>Emails listed per account</span></span>
+        <select data-opt="perAccount" data-type="num">
+          <option value="3">3</option><option value="5">5</option><option value="10">10</option><option value="15">15</option><option value="20">20</option>
+        </select></label>
+      <label class="row"><span class="lbl"><span>Sender's first name only</span></span>
+        <input type="checkbox" class="switch" data-opt="senderFirstName"></label>
+      <label class="row"><span class="lbl"><span>Time format</span></span>
+        <select data-opt="clock"><option value="auto">Same as system</option><option value="24">24-hour</option><option value="12">12-hour</option></select></label>
+
+      <h2>Reading</h2>
+      <label class="row"><span class="lbl"><span>Mark as read when opened</span></span>
+        <input type="checkbox" class="switch" data-opt="markReadOnOpen"></label>
+      <label class="row"><span class="lbl"><span>After archive or delete</span></span>
+        <select data-opt="autoAdvance"><option value="next">Show the next email</option><option value="list">Go back to the list</option></select></label>
+      <label class="row"><span class="lbl"><span>Always load remote images</span><span class="help">Not recommended: senders can see when you read.</span></span>
+        <input type="checkbox" class="switch" data-opt="alwaysLoadImages"></label>
+
+      <h2>Toolbar button</h2>
+      <label class="row"><span class="lbl"><span>Clicking it</span></span>
+        <select data-opt="clickAction"><option value="popup">Shows the popup</option><option value="gmail">Opens Gmail</option></select></label>
+      <label class="row"><span class="lbl"><span>Number shows</span></span>
+        <select data-opt="badgeCountMode"><option value="unread">All unread email</option><option value="new">New since popup last opened</option></select></label>
+      <label class="row"><span class="lbl"><span>Number colour</span></span><input type="color" data-opt="badgeColor"></label>
+      <label class="row"><span class="lbl"><span>Plain mark instead of number</span></span>
+        <input type="checkbox" class="switch" data-opt="badgeHideCount"></label>
+
+      <h2>Account colours</h2>
+      <div id="account-colors" class="colors"></div>
+    </section>
+
+    <!-- ===== Notifications ===== -->
+    <section data-section="notifications" hidden>
+      <h1>Notifications</h1>
+      <label class="row"><span class="lbl"><span>Desktop notifications</span></span>
+        <input type="checkbox" class="switch" data-opt="notify"></label>
+      <label class="row"><span class="lbl"><span>Notification shows</span></span>
+        <select data-opt="notifyContent">
+          <option value="full">Sender, subject and preview</option>
+          <option value="sender">Sender only</option>
+          <option value="private">Only "New email"</option>
+        </select></label>
+      <label class="row"><span class="lbl"><span>Most at once</span></span>
+        <select data-opt="notifyMax" data-type="num"><option value="1">1</option><option value="3">3</option><option value="5">5</option><option value="10">10</option></select></label>
+      <label class="row"><span class="lbl"><span>Remind me of unread mail</span></span>
+        <select data-opt="repeatMin" data-type="num">
+          <option value="0">Never</option><option value="5">Every 5 minutes</option><option value="10">Every 10 minutes</option>
+          <option value="15">Every 15 minutes</option><option value="30">Every 30 minutes</option><option value="60">Every hour</option>
+        </select></label>
+      <label class="row"><span class="lbl"><span>Announce mail at startup</span><span class="help">Mail already waiting when Firefox starts.</span></span>
+        <input type="checkbox" class="switch" data-opt="notifyOnStartup"></label>
+      <label class="row"><span class="lbl"><span>Quiet while Gmail is open</span></span>
+        <input type="checkbox" class="switch" data-opt="notifyNotWhenGmailActive"></label>
+
+      <h2>Do not disturb</h2>
+      <div class="row"><div class="lbl"><span>Right now</span><p id="dnd-now" class="help"></p></div>
+        <div class="ctl">
+          <select id="dnd-pick" aria-label="Turn on Do not disturb">
+            <option value="">Turn on for…</option>
+            <option value="60">1 hour</option><option value="120">2 hours</option>
+            <option value="tomorrow">Until tomorrow</option><option value="-1">Until I turn it off</option>
+          </select>
+          <button type="button" data-dnd="0">Turn off</button>
+        </div></div>
+      <label class="row"><span class="lbl"><span>While it's on</span></span>
+        <select data-opt="dndMode"><option value="all">No notifications or sound</option><option value="sound">Notifications, no sound</option></select></label>
+      <label class="row"><span class="lbl"><span>Turn on on a schedule</span></span>
+        <input type="checkbox" class="switch" data-opt="dndScheduleOn"></label>
+      <div class="row"><div class="lbl"><span>Hours</span></div>
+        <div class="ctl"><input type="time" data-opt="dndFrom" aria-label="From"><span>to</span><input type="time" data-opt="dndTo" aria-label="To"></div></div>
+      <div class="row"><div class="lbl"><span>Days</span></div><div class="days" id="dnd-days"></div></div>
+    </section>
+
+    <!-- ===== Sound ===== -->
+    <section data-section="sound" hidden>
+      <h1>Sound</h1>
+      <label class="row"><span class="lbl"><span>New mail sound</span></span>
+        <span class="ctl"><select data-opt="sound" id="sound">
+          <option value="none">None</option><option value="chime">Chime</option><option value="bell">Bell</option>
+          <option value="soft">Soft</option><option value="pop">Pop</option><option value="custom">My own sound</option>
+        </select>
+        <button type="button" id="test-sound">Play</button></span></label>
+      <label class="row"><span class="lbl"><span>Volume</span></span><input type="range" min="0" max="1" step="0.05" data-opt="soundVolume" data-type="num"></label>
+      <div class="row" id="custom-row"><div class="lbl"><span>My own sound</span><p id="custom-msg" class="help msg">Audio file under 1 MB.</p></div>
+        <input type="file" id="custom-file" accept="audio/mpeg,audio/ogg,audio/wav,audio/webm,audio/mp4,audio/aac,audio/flac"></div>
+
+      <h2>Voice</h2>
+      <label class="row"><span class="lbl"><span>Read new mail aloud</span><span class="help">Uses your computer's own voices.</span></span>
+        <input type="checkbox" class="switch" data-opt="voice"></label>
+      <label class="row"><span class="lbl"><span>Voice</span></span>
+        <span class="ctl"><select data-opt="voiceName" id="voice-name"><option value="">Default</option></select>
+        <button type="button" id="test-voice">Try</button></span></label>
+      <label class="row"><span class="lbl"><span>Read out</span></span>
+        <select data-opt="voiceWhat"><option value="sender_subject">Sender and subject</option><option value="sender_subject_snippet">Sender, subject and preview</option></select></label>
+      <label class="row"><span class="lbl"><span>Speed</span></span><input type="range" min="0.5" max="2" step="0.1" data-opt="voiceRate" data-type="num"></label>
+      <label class="row"><span class="lbl"><span>Pitch</span></span><input type="range" min="0.5" max="2" step="0.1" data-opt="voicePitch" data-type="num"></label>
+      <label class="row"><span class="lbl"><span>Voice volume</span></span><input type="range" min="0" max="1" step="0.05" data-opt="voiceVolume" data-type="num"></label>
+    </section>
+
+    <!-- ===== Shortcuts ===== -->
+    <section data-section="shortcuts" hidden>
+      <h1>Shortcuts</h1>
+      <div class="row"><div class="lbl"><span>Open the popup</span></div><span class="key">Alt+Shift+M</span></div>
+      <div class="row"><div class="lbl"><span>All keys in the popup</span></div><span class="key">?</span></div>
+      <details class="more">
+        <summary>Learn more</summary>
+        <p>To change Alt+Shift+M, or add keys for "Check mail now", "Open Gmail" and "Do not disturb": open Firefox's Add-ons page, click the gear, then <b>Manage Extension Shortcuts</b>.</p>
+        <p>In the popup: J and K move, E archives, # deletes, R replies.</p>
+        <p>To open mailto: links in Gmail, choose "Gmail (Mail Checker)" for mailto in Firefox Settings, General, Applications.</p>
+        <p>The mail list is also in the Firefox sidebar: View, Sidebar, Mail.</p>
+      </details>
+    </section>
+
+    <!-- ===== Backup ===== -->
+    <section data-section="backup" hidden>
+      <h1>Backup</h1>
+      <div class="row"><div class="lbl"><span>Save settings to a file</span><p class="help">Passwords and sign-in keys are never included.</p></div>
+        <button type="button" id="export">Save…</button></div>
+      <div class="row"><div class="lbl"><span>Load settings from a file</span></div>
+        <label class="filebtn">Load…<input type="file" id="import" accept="application/json,.json"></label></div>
+      <div class="row"><div class="lbl"><span>Reset all settings</span><p class="help">Your accounts are kept.</p></div>
+        <button type="button" id="reset">Reset</button></div>
+      <p id="backup-msg" class="msg note" role="status"></p>
+    </section>
+
+    <!-- ===== Privacy ===== -->
+    <section data-section="privacy" hidden>
+      <h1>Privacy</h1>
+      <div class="row"><div class="lbl"><span>Tracking or analytics</span></div><span>None</span></div>
+      <div class="row"><div class="lbl"><span>Email previews</span></div><span>Memory only</span></div>
+      <div class="row"><div class="lbl"><span>Remote images</span></div><span>Blocked until you ask</span></div>
+      <div class="row"><div class="lbl"><span>Version</span></div><span id="version"></span></div>
+      <details class="more">
+        <summary>Learn more</summary>
+        <p>This add-on only talks to mail.google.com, gmail.googleapis.com and oauth2.googleapis.com (Google sign-in only), passport.abv.bg and apis.abv.bg. It loads no remote code. Email previews are cleared when Firefox closes.</p>
+      </details>
+    </section>
+    </div>
+  </main>
+  <script src="lib/util.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

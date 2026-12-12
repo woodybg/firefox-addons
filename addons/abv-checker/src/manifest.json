@@ -1,0 +1,96 @@
+{
+  "manifest_version": 3,
+  "name": "ABV Checker",
+  "short_name": "ABV Checker",
+  "version": "1.1.3",
+  "description": "New ABV.bg mail on the toolbar button, with notifications. Read, snooze and mark emails as read in the popup. Your password is never stored. No tracking.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "abv-checker@local.example",
+      "update_url": "https://woodybg.github.io/firefox-addons/updates.json",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
+    }
+  },
+  "icons": {
+    "48": "icons/icon-48.png",
+    "96": "icons/icon-96.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": [
+    "alarms",
+    "storage",
+    "notifications",
+    "menus",
+    "cookies"
+  ],
+  "host_permissions": [
+    "https://passport.abv.bg/*",
+    "https://apis.abv.bg/*",
+    "https://home.abv.bg/*",
+    "https://id.abv.bg/*",
+    "https://nm.abv.bg/*"
+  ],
+  "background": {
+    "scripts": [
+      "lib/util.js",
+      "lib/abv.js",
+      "lib/sound.js",
+      "background.js"
+    ]
+  },
+  "action": {
+    "default_title": "ABV Checker",
+    "default_icon": "icons/icon.svg",
+    "default_popup": "popup.html"
+  },
+  "sidebar_action": {
+    "default_title": "ABV",
+    "default_panel": "popup.html?view=sidebar",
+    "default_icon": "icons/icon.svg",
+    "open_at_install": false
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+B"
+      },
+      "description": "Open the ABV popup"
+    },
+    "check-now": {
+      "description": "Check mail now"
+    },
+    "open-site": {
+      "description": "Open abv.bg"
+    },
+    "toggle-dnd": {
+      "description": "Turn Do not disturb on or off"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src data:; connect-src https://passport.abv.bg https://apis.abv.bg; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://id.abv.bg/*",
+        "https://home.abv.bg/*"
+      ],
+      "js": [
+        "login-prefill.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}

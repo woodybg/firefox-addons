@@ -1,0 +1,151 @@
+/* Settings laid out like Firefox's own Settings page and Linear's settings:
+   a fixed list of categories on the left, one category on the right,
+   plain rows with thin dividers. */
+:root {
+  --bg: #ffffff; --side: #f6f6f7; --text: #1d1d1f; --muted: #6b6b70; --line: #e6e6e9;
+  --hover: #ececef; --sel: #e4ebf7; --accent: #0a62d0; --on-accent: #ffffff;
+  --error: #b3261e; --ok: #1e7b34; --field: #ffffff; --field-line: #cfd0d4;
+  --track: #c7c8cc; --knob: #ffffff;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    --bg: #1c1c1e; --side: #232325; --text: #ececee; --muted: #a3a3a8; --line: #333336;
+    --hover: #2c2c2f; --sel: #2a3447; --accent: #7cacf8; --on-accent: #10213d;
+    --error: #ff8a80; --ok: #7fd18b; --field: #262628; --field-line: #48484c;
+    --track: #4a4a4f; --knob: #f2f2f4; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #1c1c1e; --side: #232325; --text: #ececee; --muted: #a3a3a8; --line: #333336;
+  --hover: #2c2c2f; --sel: #2a3447; --accent: #7cacf8; --on-accent: #10213d;
+  --error: #ff8a80; --ok: #7fd18b; --field: #262628; --field-line: #48484c;
+  --track: #4a4a4f; --knob: #f2f2f4; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+}
+
+/* ---------- left: categories ---------- */
+.side {
+  position: fixed; top: 0; left: 0; bottom: 0; width: 220px; padding: 20px 10px;
+  background: var(--side); border-right: 1px solid var(--line); overflow-y: auto;
+}
+.side-title { font-weight: 600; font-size: 14px; padding: 0 10px 14px; }
+.side button {
+  display: block; width: 100%; text-align: left; font: inherit; font-size: 14px; color: var(--text);
+  padding: 6px 10px; margin: 1px 0; border: 0; border-radius: 6px; background: none; cursor: pointer;
+}
+.side button:hover { background: var(--hover); }
+.side button[aria-current="page"] { background: var(--sel); color: var(--accent); font-weight: 600; }
+.side button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* ---------- right: one category ---------- */
+main { margin-left: 220px; padding: 28px 48px 80px; }
+.page { max-width: 680px; }
+h1 { font-size: 22px; font-weight: 600; margin: 0 0 14px; }
+h2 { font-size: 12px; font-weight: 600; color: var(--muted); margin: 30px 0 2px; }
+
+.row {
+  display: flex; align-items: center; gap: 16px; min-height: 48px; padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+label.row { cursor: pointer; }
+.lbl { flex: 1; min-width: 0; }
+.lbl > span:first-child { display: block; }
+.help, .hint { color: var(--muted); font-size: 12px; margin: 2px 0 0; }
+.ctl { display: flex; align-items: center; gap: 8px; flex: none; }
+.msg { color: var(--muted); }
+.msg.error { color: var(--error); }
+.msg.ok { color: var(--ok); }
+.note { color: var(--muted); margin: 10px 0 0; }
+
+/* ---------- controls ---------- */
+input[type="email"], input[type="password"], input[type="text"], input[type="time"], select, textarea {
+  font: inherit; color: inherit; background: var(--field); border: 1px solid var(--field-line);
+  border-radius: 6px; padding: 5px 8px;
+}
+select { max-width: 280px; }
+input[type="email"], input[type="password"], input[type="text"] { width: 280px; max-width: 100%; }
+textarea { width: 280px; resize: vertical; }
+input[type="range"] { width: 180px; accent-color: var(--accent); }
+input[type="color"] { width: 40px; height: 28px; padding: 0 2px; border: 1px solid var(--field-line); border-radius: 6px; background: var(--field); }
+input[type="checkbox"]:not(.switch) { accent-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* pill switch, same style as the light/dark switch in the popup */
+input.switch {
+  appearance: none; -webkit-appearance: none; position: relative; flex: none; margin: 0;
+  width: 36px; height: 20px; border-radius: 10px; background: var(--track); cursor: pointer;
+  transition: background .15s ease;
+}
+input.switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--knob); transition: transform .15s ease;
+}
+input.switch:checked { background: var(--accent); }
+input.switch:checked::after { transform: translateX(16px); }
+:root[data-theme="dark"] input.switch:checked::after { background: #ffffff; }
+@media (prefers-reduced-motion: reduce) { input.switch, input.switch::after { transition: none; } }
+
+/* segmented control (Theme) */
+.seg { display: inline-flex; border: 1px solid var(--field-line); border-radius: 7px; padding: 2px; gap: 2px; background: var(--side); }
+.seg button {
+  font: inherit; border: 0; border-radius: 5px; padding: 4px 14px; background: none; color: var(--text); cursor: pointer;
+}
+.seg button[aria-pressed="true"] { background: var(--bg); box-shadow: 0 0 0 1px var(--field-line); font-weight: 600; }
+
+button, .filebtn {
+  font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--field-line);
+  background: var(--bg); color: var(--text); cursor: pointer; white-space: nowrap;
+}
+button:hover, .filebtn:hover { background: var(--hover); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.primary:hover { filter: brightness(1.08); }
+button.link { border: 0; background: none; padding: 0; color: var(--accent); }
+button.link:hover { text-decoration: underline; background: none; }
+button:disabled { opacity: 0.6; cursor: default; }
+.filebtn { position: relative; overflow: hidden; display: inline-block; }
+.filebtn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.buttons { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 0; }
+
+/* "Learn more" and "Advanced" disclosures, closed by default */
+details.more { padding: 10px 0; border-bottom: 1px solid var(--line); }
+details.more > summary { cursor: pointer; color: var(--accent); width: max-content; }
+details.more[open] > summary { margin-bottom: 6px; }
+details.more p, details.more li { color: var(--muted); margin: 6px 0; max-width: 620px; }
+details.more ol, details.more ul { padding-left: 20px; margin: 6px 0; }
+details.advanced > summary { color: var(--text); font-weight: 600; }
+code { font: 12px ui-monospace, Menlo, monospace; background: var(--side); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
+.copy { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+
+/* ---------- accounts ---------- */
+.accounts { list-style: none; margin: 0; padding: 0; }
+.acct-row { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.acct-row .dot, .swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.acct-row .who { flex: 1; min-width: 0; }
+.acct-row .addr { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct-row .kind { color: var(--muted); font-size: 12px; }
+.acct-extra { padding: 0 0 4px 22px; border-bottom: 1px solid var(--line); }
+.acct-extra .row:last-child { border-bottom: 0; }
+.add-panel { padding: 4px 0 8px; }
+.days { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.day { white-space: nowrap; cursor: pointer; }
+.captcha { display: flex; align-items: center; gap: 10px; }
+.captcha img { height: 40px; border: 1px solid var(--line); border-radius: 4px; background: #fff; }
+.colors { display: block; }
+.color-row { display: flex; align-items: center; gap: 12px; min-height: 44px; border-bottom: 1px solid var(--line); }
+.color-email { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.key { font: 12px ui-monospace, Menlo, monospace; border: 1px solid var(--field-line); border-radius: 4px; padding: 1px 6px; }
+.warn { border: 1px solid var(--error); border-radius: 8px; padding: 12px 14px; margin-bottom: 20px; display: flex; align-items: center; gap: 16px; }
+.warn .lbl b { display: block; }
+
+@media (max-width: 760px) {
+  .side { position: static; width: auto; display: flex; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); }
+  .side-title { width: 100%; }
+  .side button { width: auto; }
+  main { margin-left: 0; padding: 20px; }
+}

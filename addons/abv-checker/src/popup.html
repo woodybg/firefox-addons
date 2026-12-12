@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>ABV</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="appbar">
+    <button type="button" class="title-switch" id="btn-folder" aria-haspopup="menu" title="Switch folder">
+      <span id="folder-name">Inbox</span><i class="i-chevron"></i>
+    </button>
+    <div class="searchbar" id="searchbar" hidden>
+      <i class="i-search"></i>
+      <input type="search" id="search" placeholder="Search new mail" aria-label="Search new mail" spellcheck="false" autocomplete="off">
+    </div>
+    <div class="spacer"></div>
+    <div class="tools">
+      <button type="button" class="icon" id="btn-search" title="Search (/)" aria-label="Search"><i class="i-search"></i></button>
+      <button type="button" class="icon" id="btn-refresh" title="Check now (G)" aria-label="Check now"><i class="i-refresh"></i></button>
+      <button type="button" class="icon" id="btn-dnd" title="Do not disturb" aria-label="Do not disturb" aria-haspopup="menu"><i class="i-bell-off"></i></button>
+      <button type="button" class="icon" id="btn-view" title="View options" aria-label="View options" aria-haspopup="menu"><i class="i-more"></i></button>
+      <button type="button" class="theme-switch" id="btn-theme" role="switch" aria-checked="false" aria-label="Dark theme" title="Light / dark theme"><i class="i-sun"></i><i class="i-moon"></i><span class="knob"></span></button>
+      <button type="button" class="icon" id="btn-settings" title="Settings" aria-label="Settings"><i class="i-gear"></i></button>
+    </div>
+    <button type="button" class="me" id="btn-account" aria-haspopup="menu" title="Switch account (1–9)"></button>
+  </header>
+
+  <section id="pane-list" class="pane-list" aria-label="New mail">
+    <div id="dnd-note" class="banner" hidden></div>
+    <main id="list" class="list" tabindex="-1"></main>
+  </section>
+
+  <section id="pane-read" class="pane-read" aria-label="Email" hidden>
+    <div class="read-tools">
+      <button type="button" class="icon" id="r-back" title="Back to the list (Esc)" aria-label="Back"><i class="i-back"></i></button>
+      <span class="sep"></span>
+      <button type="button" class="icon" id="r-read" title="Mark as read (Shift+I)" aria-label="Mark as read"><i class="i-read"></i></button>
+      <button type="button" class="icon" id="r-snooze" title="Snooze (B)" aria-label="Snooze" aria-haspopup="menu"><i class="i-snooze"></i></button>
+      <div class="spacer"></div>
+      <button type="button" class="icon" id="r-listen" title="Listen (L)" aria-label="Listen"><i class="i-speaker"></i></button>
+      <button type="button" class="icon" id="r-open" title="Open on abv.bg (V)" aria-label="Open on abv.bg"><i class="i-open"></i></button>
+      <span class="sep"></span>
+      <span class="pos" id="r-pos"></span>
+      <button type="button" class="icon" id="r-prev" title="Newer (K)" aria-label="Newer email"><i class="i-prev"></i></button>
+      <button type="button" class="icon" id="r-next" title="Older (J)" aria-label="Older email"><i class="i-next"></i></button>
+    </div>
+    <div id="read-body" class="read-body"></div>
+  </section>
+
+  <footer class="statusbar">
+    <span id="status" aria-live="polite"></span>
+    <span id="status-right" class="status-right"></span>
+  </footer>
+
+  <div id="acct-menu" class="acct-menu" role="menu" aria-label="Accounts" hidden></div>
+  <div id="menu" class="menu" role="menu" hidden></div>
+  <div id="toast" class="toast" role="status" hidden><span id="toast-text"></span><button type="button" id="toast-undo" class="toast-undo" hidden>Undo</button></div>
+  <div id="help" class="help" hidden>
+    <div class="help-card" role="dialog" aria-label="Keyboard shortcuts">
+      <h2>Keyboard shortcuts</h2>
+      <dl id="help-list"></dl>
+      <button type="button" id="help-close" class="push">Close</button>
+    </div>
+  </div>
+
+  <script src="lib/util.js"></script>
+  <script src="lib/sanitize.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
