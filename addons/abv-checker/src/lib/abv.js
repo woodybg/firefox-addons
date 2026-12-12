@@ -18,7 +18,31 @@ Abv.CAPTCHA_URL = "https://passport.abv.bg/app/profiles/nativeclient/captcha";
 Abv.API = "https://apis.abv.bg/mobile/sc/";
 /* ABV's webmail (the mailbox itself). home.abv.bg is ABV's portal page and
    is only used for signing in. */
-Abv.INBOX_URL = "https://nm.abv.bg/";
+Abv.INBOX_URL = "https://nm.abv.bg/Mail.html";
+
+/* ABV's webmail runs on numbered servers too (nm80.abv.bg and so on). */
+Abv.isMailHost = (h) => typeof h === "string" && /^nm\d{0,3}\.abv\.bg$/.test(h);
+
+/* Addresses inside ABV's webmail, as its own pages build them (read from the
+   webmail's code, Dec 2026): a folder is "#inbox:fid/<folder>", one email is
+   "#message:fid/<folder>:mid/<email id>", and an attachment downloads from
+   "/email/dl?mid=..&fid=..&aid=..&an=<file name>" with the browser's own ABV
+   session. No token is ever put in these. */
+Abv.mailUrl = function (host, fid, mid) {
+  const base = "https://" + (Abv.isMailHost(host) ? host : "nm.abv.bg") + "/Mail.html";
+  const f = Abv.cleanId(fid);
+  const m = Abv.cleanId(mid);
+  if (f && m && /^\d+$/.test(f) && /^\d+$/.test(m)) return base + "#message:fid/" + f + ":mid/" + m;
+  if (f && /^\d+$/.test(f)) return base + "#inbox:fid/" + f;
+  return base;
+};
+
+Abv.attachmentUrl = function (host, fid, mid, aid, name) {
+  const f = Abv.cleanId(fid), m = Abv.cleanId(mid), a = Abv.cleanId(aid);
+  if (!f || !m || !a) return "";
+  const q = new URLSearchParams({ mid: m, fid: f, aid: a, an: String(name || "attachment").slice(0, 200) });
+  return "https://" + (Abv.isMailHost(host) ? host : "nm.abv.bg") + "/email/dl?" + q.toString();
+};
 Abv.CLIENT = Object.freeze({ client_id: "abv-mobile-apps", os: "1", app_id: "59831030" });
 
 /* Paths on apis.abv.bg/mobile/sc/. Only these are ever called. They all
@@ -462,7 +486,8 @@ Abv.normalizeDetail = function (raw, fid, knownId) {
     text,
     attachments: Array.isArray(atts) ? atts.slice(0, 30).filter((a) => a && typeof a === "object").map((a) => ({
       name: Abv.text(pick(a, ["filename", "fileName", "name", "title"]), 120) || "attachment",
-      size: Math.max(0, parseInt(pick(a, ["size", "length", "filesize"]), 10) || 0)
+      size: Math.max(0, parseInt(pick(a, ["size", "length", "filesize"]), 10) || 0),
+      aid: Abv.cleanId(pick(a, ["aid", "attid", "attId", "attachmentId", "attachment_id", "id", "partId", "part_id", "part"]))
     })) : []
   });
 };
@@ -526,7 +551,11 @@ Abv.check = async function (account, session, opts) {
       if (l.expired) { access = null; continue; }
       if (Array.isArray(l.messages)) {
         base.can.list = true;
-        const u = Abv.unreadOnly(l.messages, inboxUnread, opts.perAccount);
+        /* Emails opened in the popup are read on ABV even before its list
+           says so; never show them again as unread. */
+        const readIds = new Set(Array.isArray(opts.readIds) ? opts.readIds : []);
+        base.readIdsSeen = l.messages.filter((m) => readIds.has(m.id)).map((m) => m.id);
+        const u = Abv.unreadOnly(l.messages.filter((m) => !readIds.has(m.id)), inboxUnread, opts.perAccount);
         base.messages = u.messages;
         base.unreadGuessed = u.guessed;
         if (!base.messages.length && inboxUnread > 0) base.listError = Abv.LIST_ERROR;

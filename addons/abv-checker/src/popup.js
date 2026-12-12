@@ -60,10 +60,31 @@ function toast(text, isError, undo) {
   toastTimer = setTimeout(() => { t.hidden = true; ui.undo = null; }, isError ? 5000 : undo ? 6000 : 2200);
 }
 
-/* Opens the account on abv.bg, signed in (see background.js). */
-function openAccount(acc, background) {
-  send({ type: "openAccount", email: acc ? acc.email : "", background: !!background })
+/* Opens the account's ABV mailbox, signed in (see background.js). With an
+   email m, ABV's webmail opens on that email. */
+function openAccount(acc, background, m) {
+  const target = m ? { fid: m.fid || (acc && acc.inboxFid) || "", mid: m.id } : (acc && ui.view && ui.view.fid ? { fid: ui.view.fid } : null);
+  send({ type: "openAccount", email: acc ? acc.email : "", background: !!background, target })
     .finally(() => { if (!isSidebar && !background) window.close(); });
+}
+
+/* The subject in the reading view: a real link to the email in ABV's
+   webmail. Click, Enter or Space opens it; Ctrl, Cmd, Shift or middle click
+   opens it in a background tab. */
+function subjectLink(acc, m, text) {
+  const a = el("a", "read-subject-link");
+  a.href = "https://nm.abv.bg/Mail.html";
+  a.title = "Open on abv.bg";
+  a.append(el("span", "read-subject-text", text), el("i", "i-open"));
+  const go = (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    openAccount(acc, ev.button === 1 || ev.ctrlKey || ev.metaKey || ev.shiftKey, m);
+  };
+  a.addEventListener("click", go);
+  a.addEventListener("auxclick", (ev) => { if (ev.button === 1) go(ev); });
+  a.addEventListener("keydown", (ev) => { if (ev.key === " ") go(ev); });
+  return a;
 }
 
 function openSettings() {
@@ -468,12 +489,12 @@ function messageRow(acc, m, showColor) {
     quick.append(
       iconButton("read", "Mark as read (Shift+I)", () => markRead(acc, m)),
       iconButton("snooze", "Snooze (B)", (ev) => snoozeMenu(ev.currentTarget, acc, m)),
-      iconButton("open", "Open on abv.bg (V)", () => openAccount(acc))
+      iconButton("open", "Open on abv.bg (V)", () => openAccount(acc, false, m))
     );
   }
   row.append(quick);
   row.addEventListener("click", (ev) => {
-    if (ev.ctrlKey || ev.metaKey || ev.button === 1) openAccount(acc, true);
+    if (ev.ctrlKey || ev.metaKey || ev.button === 1) openAccount(acc, true, m);
     else openMessage(acc, m);
   });
   return row;
@@ -739,7 +760,8 @@ async function openMessage(acc, m) {
   const body = $("read-body");
   body.replaceChildren(readHeader(acc, m, null), el("div", "loading", "Loading…"));
 
-  const mark = ui.opts.markReadOnOpen && !m.snoozeUntil;
+  /* ABV marks an email as read when it is fetched, so opening it reads it. */
+  const mark = false;
   const res = await send({ type: "read", accountId: acc.id, fid: m.fid || acc.inboxFid, id: m.id, markRead: mark }).catch(() => null);
   if (!ui.open || ui.open.key !== m.key) return;  /* moved on meanwhile */
   if (!res || !res.ok) {
@@ -747,7 +769,7 @@ async function openMessage(acc, m) {
     return;
   }
   ui.detail = res.message;
-  if (mark) {
+  if (res.markedRead) {
     $("r-read").disabled = true;
     ui.state = await send({ type: "getState" }).catch(() => ui.state);
     renderTopbar();
@@ -777,7 +799,8 @@ function currentAcc() {
 
 function readHeader(acc, m, d) {
   const h = el("div", "read-head");
-  const subject = el("h2", "read-subject", (d && d.subject) || m.subject);
+  const subject = el("h2", "read-subject");
+  subject.append(subjectLink(acc, m, (d && d.subject) || m.subject));
   const tag = el("span", "read-acct");
   const dot = el("span", "dot");
   dot.style.background = colorOf(acc);
@@ -803,7 +826,7 @@ function fallbackBody(acc, m, error) {
   if (m.snippet) box.append(el("p", "fallback-snippet", m.snippet));
   const b = el("button", "push", "Open on abv.bg");
   b.type = "button";
-  b.addEventListener("click", () => openAccount(acc));
+  b.addEventListener("click", () => openAccount(acc, false, m));
   box.append(b);
   return box;
 }
@@ -860,9 +883,15 @@ function renderReader() {
     for (const a of d.attachments) {
       const row = el("button", "att");
       row.type = "button";
-      row.title = "Open on abv.bg to download";
-      row.append(el("span", "att-name", a.name), el("span", "att-size", fmtSize(a.size)));
-      row.addEventListener("click", () => openAccount(acc));
+      row.title = a.aid ? "Download (uses your abv.bg sign-in)" : "Open this email on abv.bg to download";
+      row.append(el("span", "att-name", a.name), el("span", "att-size", fmtSize(a.size)), el("span", "att-action", a.aid ? "Download" : "Open on abv.bg"));
+      row.addEventListener("click", async () => {
+        if (!a.aid) { openAccount(acc, false, m); return; }
+        const r = await send({ type: "download", accountId: acc.id, fid: m.fid || acc.inboxFid, id: m.id, aid: a.aid, name: a.name }).catch(() => null);
+        if (!r || !r.ok) toast((r && r.error) || "Could not download.", true);
+        else if (r.opened) { if (!isSidebar) window.close(); }
+        else toast("Downloading " + a.name);
+      });
       att.append(row);
     }
     parts.push(att);
@@ -960,9 +989,9 @@ document.addEventListener("keydown", (ev) => {
     } break;
     case "I": if (t && !t.m.snoozeUntil && !(ui.open && $("r-read").disabled)) markRead(t.acc, t.m); break;
     case "z": if (ui.undo) { const u = ui.undo; ui.undo = null; $("toast").hidden = true; u.run(); } break;
-    case "r": if (t) openAccount(t.acc); break;
+    case "r": if (t) openAccount(t.acc, false, t.m); break;
     case "l": if (ui.open) listen(); break;
-    case "v": if (t) openAccount(t.acc); else if (currentViewAccount()) openAccount(currentViewAccount()); break;
+    case "v": if (t) openAccount(t.acc, false, t.m); else if (currentViewAccount()) openAccount(currentViewAccount()); break;
     case "/": openSearch(); break;
     case "g": checkNow(); break;
     case "?": showHelp(); break;
@@ -1023,7 +1052,7 @@ $("r-back").addEventListener("click", () => closeReader());
 $("r-read").addEventListener("click", () => { const t = target(); if (t) markRead(t.acc, t.m); });
 $("r-snooze").addEventListener("click", (ev) => { const t = target(); if (t && !t.m.snoozeUntil) snoozeMenu(ev.currentTarget, t.acc, t.m); });
 $("r-listen").addEventListener("click", listen);
-$("r-open").addEventListener("click", () => { const acc = currentAcc(); if (acc) openAccount(acc); });
+$("r-open").addEventListener("click", () => { const acc = currentAcc(); if (acc) openAccount(acc, false, ui.open && ui.open.m); });
 $("r-prev").addEventListener("click", () => moveSelection(-1));
 $("r-next").addEventListener("click", () => moveSelection(1));
 $("help-close").addEventListener("click", () => { $("help").hidden = true; });

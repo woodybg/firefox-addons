@@ -67,6 +67,8 @@ await p.waitForSelector(".mail-frame");
 await p.waitForTimeout(200);
 await p.screenshot({ path: out + "/light-reading.png" });
 check((await p.textContent(".read-subject")).includes("Среща в събота"), "email opens inside the popup");
+check(await p.locator("a.read-subject-link").count() === 1, "subject is a link to the email on abv.bg");
+check(await p.locator(".att .att-action").count() >= 1, "attachment rows say what clicking does");
 const frameAttr = await p.getAttribute(".mail-frame", "sandbox");
 check(frameAttr === "allow-popups allow-popups-to-escape-sandbox", "email shown in a sandboxed frame without scripts");
 const srcdoc = await p.getAttribute(".mail-frame", "srcdoc");
@@ -200,6 +202,18 @@ for (const dark of [false, true]) {
   await tp.waitForTimeout(250);
   check((await tp.evaluate(() => document.documentElement.dataset.theme)) === name, "Space flips it back");
   await tp.close();
+}
+
+// subject link opens that email in ABV's webmail
+{
+  const sp = await popupPage();
+  await sp.click(".row >> nth=0");
+  await sp.waitForSelector("a.read-subject-link");
+  await sp.click("a.read-subject-link");
+  await sp.waitForTimeout(150);
+  const o = await sp.evaluate(() => window.__opened);
+  check(o && o.email === "maria@abv.bg" && o.target && o.target.mid === "501" && o.target.fid === "10" && !o.background, "clicking the subject opens that email on abv.bg");
+  await sp.close();
 }
 
 // ABV gave a count but no readable list: say so, with Open mailbox
