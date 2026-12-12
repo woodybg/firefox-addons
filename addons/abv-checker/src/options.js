@@ -234,7 +234,48 @@ async function renderAbv() {
   }
   updateEmpty();
   renderColors();
+  renderDiag(list || []);
 }
+
+/* ---------- diagnostic info ---------- */
+
+let diagCache = null;
+
+function renderDiag(list) {
+  const sel = $("diag-account");
+  sel.replaceChildren(...list.map((email) => { const o = el("option", "", email); o.value = email; return o; }));
+  sel.hidden = list.length < 2;
+  sel.onchange = () => { diagCache = null; $("diag-text").hidden = true; setMsg("diag-msg", ""); };
+  $("diag-copy").disabled = !list.length;
+}
+
+async function copyDiag() {
+  const email = $("diag-account").value || (knownAccounts[0] && knownAccounts[0].email) || "";
+  if (!email) return;
+  const box = $("diag-text");
+  let text = diagCache && diagCache.email === email ? diagCache.text : "";
+  if (!text) {
+    const btn = $("diag-copy");
+    btn.disabled = true;
+    setMsg("diag-msg", "Asking ABV…");
+    const res = await send({ type: "abvDiagnose", email });
+    btn.disabled = false;
+    if (!res || !res.ok) { setMsg("diag-msg", (res && res.error) || "Could not reach ABV.", "error"); return; }
+    text = res.text;
+    diagCache = { email, text };
+    box.value = text;
+    box.hidden = false;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    setMsg("diag-msg", "Copied. The box below shows exactly what was copied.", "ok");
+  } catch (e) {
+    /* Firefox only lets a page copy right after a click; ABV took longer. */
+    setMsg("diag-msg", "Ready. Click Copy once more to copy it.", "");
+  }
+}
+
+$("diag-copy").addEventListener("click", copyDiag);
 
 function setMsg(id, text, kind) {
   $(id).textContent = text;

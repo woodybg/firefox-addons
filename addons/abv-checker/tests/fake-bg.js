@@ -29,6 +29,11 @@
     acc.messages = acc.messages.filter((m) => m.id !== id);
     acc.unread -= n - acc.messages.length;
   };
+  if (window.__listProblem) {
+    const a = state.accounts[0];
+    a.messages = [];
+    a.listError = "ABV sent the number of new emails, but not the emails in a form this add-on can read.";
+  }
   window.__sent = [];
   window.__sendMessageOverride = async (msg) => {
     window.__sent.push(msg);
@@ -37,6 +42,7 @@
       case "dndState": return { active: false, until: 0 };
       case "ack": return true;
       case "openAccount": window.__opened = msg; return true;
+      case "abvDiagnose": return { ok: true, text: JSON.stringify({ note: "Structure only", calls: [{ call: "messages/get/list", rowsFound: 0, shape: { result: { messages: { "[array]": 3 } } } }] }, null, 2) };
       case "read": {
         const acc = accOf(msg.accountId);
         const m = acc && acc.messages.find((x) => x.id === msg.id);

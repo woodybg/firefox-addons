@@ -14,11 +14,12 @@ async function popupPage(opts, viewport) {
   page.on("console", (m) => { if (m.type() === "error" && !/ERR_FAILED|net::/.test(m.text())) console.log("console:", m.text()); });
   await page.route("**/*", (r) => { const u = r.request().url(); if (!u.startsWith("file:") && !u.startsWith("data:") && !u.startsWith("about:")) { external.push(u); return r.abort(); } return r.continue(); });
   await page.addInitScript({ path: "mock-browser.js" });
+  if (opts && opts.listProblem) await page.addInitScript("window.__listProblem = true;");
   await page.addInitScript({ path: "fake-bg.js" });
   if (opts && opts.options) await page.addInitScript(`browser.storage.local.set({ options: ${JSON.stringify(opts.options)} })`);
   if (opts && opts.last) await page.addInitScript(`browser.storage.local.set({ lastAccount: ${JSON.stringify(opts.last)} })`);
   await page.goto("file://" + process.cwd() + "/../src/popup.html" + ((opts && opts.query) || ""));
-  await page.waitForSelector(".row, .empty");
+  await page.waitForSelector(".row, .empty, .list-problem");
   await page.waitForTimeout(150);
   return page;
 }
@@ -201,6 +202,18 @@ for (const dark of [false, true]) {
   await tp.close();
 }
 
+// ABV gave a count but no readable list: say so, with Open mailbox
+{
+  const lp = await popupPage({ listProblem: true, last: "abv:maria@abv.bg" });
+  await lp.waitForSelector(".list-problem");
+  check(/not the emails in a form/.test(await lp.locator(".list-problem").textContent()), "list problem: plain sentence shown instead of an empty list");
+  await lp.click(".list-problem button:has-text('Open mailbox')");
+  check(await lp.evaluate(() => window.__opened && window.__opened.email === "maria@abv.bg"), "list problem: Open mailbox opens that account");
+  check(await lp.locator(".list-problem").evaluate((n) => !/more on abv/.test(n.parentElement.textContent)), "no bare 'N more on abv.bg' instead");
+  await lp.screenshot({ path: out + "/light-list-problem.png" });
+  await lp.close();
+}
+
 // settings page: sidebar with one category at a time
 async function settingsPage(dark, width) {
   const op = await browser.newPage({ viewport: { width: width || 1100, height: 820 }, colorScheme: dark ? "dark" : "light" });
@@ -223,6 +236,11 @@ check(await op.locator("main p.help, main span.help").evaluateAll((ns) => ns.eve
 check(await op.locator(".lbl > span:first-child, .lbl > b").evaluateAll((ns) => ns.every((n) => n.textContent.trim().split(/\s+/).length <= 6)), "labels are short");
 check(await op.locator("#abv-list .acct-row").count() >= 1 && await op.locator("#abv-list .acct-row .dot").count() >= 1, "accounts listed with colour dot");
 check(await op.isVisible("#btn-add-account") && await op.isHidden("#add-panel"), "one Add account button, form hidden");
+check(/No email content/.test(await op.locator("#diag-row").textContent()), "diagnostic row says it holds no email content");
+await op.click("#diag-copy");
+await op.waitForTimeout(200);
+check(await op.isVisible("#diag-text") && /Structure only/.test(await op.inputValue("#diag-text")), "diagnostic info shown so you can see what is copied");
+check(await op.evaluate(() => window.__sent.some((m) => m.type === "abvDiagnose")), "diagnostic asks the background");
 await op.screenshot({ path: out + "/settings-accounts-light.png" });
 await op.click("#btn-add-account");
 check(await op.isVisible("#abv-email") && await op.isVisible("#abv-pass"), "Add account shows the form");

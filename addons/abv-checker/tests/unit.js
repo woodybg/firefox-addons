@@ -86,45 +86,132 @@ async function t_abv() {
   s = await checkAll();
   window.fetch = realFetch;
   ok(s.accounts[0].unread === 2 && !s.accounts[0].can.list && !s.accounts[0].error, "falls back to counts when ABV gives no list");
+  ok(s.accounts[0].listError, "and says so instead of looking empty");
 }
 
 async function t_open() {
   FX.reset();
   const L = window.__log;
   const jwt = (sub, exp) => "x." + btoa(JSON.stringify({ sub, exp })).replace(/=+$/, "") + ".y";
-  /* signed in to this account: open it, no sign-in hint left behind */
+  eq(Abv.INBOX_URL, "https://nm.abv.bg/", "mailbox address is ABV webmail, not the portal");
+  /* signed in to this account: open the mailbox, no sign-in hint left behind */
   window.__cookies = { _abv_home_auth_access: jwt("me@abv.bg", Date.now() / 1000 + 3600) };
   L.tabsCreated = []; await browser.storage.local.remove("abvLoginHint");
   await send({ type: "openAccount", email: "me@abv.bg" });
-  eq(L.tabsCreated[0] && L.tabsCreated[0].url, "https://home.abv.bg/", "signed in: opens abv.bg directly");
+  eq(L.tabsCreated[0] && L.tabsCreated[0].url, "https://nm.abv.bg/", "signed in: opens the mailbox directly");
   ok(!(await browser.storage.local.get("abvLoginHint")).abvLoginHint, "signed in: no address hint stored");
+  /* toolbar "open abv.bg" with no account named, signed in: mailbox too */
+  L.tabsCreated = [];
+  await openAccount("");
+  eq(L.tabsCreated[0] && L.tabsCreated[0].url, "https://nm.abv.bg/", "open-site without an account: mailbox");
   /* signed in to another account: sign that one out, address typed in for this one */
   window.__cookies = { _abv_home_auth_access: jwt("other@abv.bg", Date.now() / 1000 + 3600) };
-  L.tabsCreated = [];
+  L.tabsCreated = []; L.tabsUpdated = [];
   await send({ type: "openAccount", email: "me@abv.bg" });
   eq(L.tabsCreated[0] && L.tabsCreated[0].url, "https://id.abv.bg/logout", "other account signed in: signs it out first");
   const h = (await browser.storage.local.get("abvLoginHint")).abvLoginHint;
   ok(h && h.email === "me@abv.bg" && h.exp > Date.now() && h.exp < Date.now() + 3 * 60000 && Object.keys(h).length === 2, "hint holds only the address, for 2 minutes");
-  /* nobody signed in */
+  /* after signing in ABV shows its portal: that tab is moved on to the mailbox */
+  await window.__tabUpdated(99, { status: "complete" }, { id: 99, url: "https://home.abv.bg/" });
+  await sleep(20);
+  ok(!L.tabsUpdated.length, "portal while the other account is still signed in: left alone");
+  window.__cookies = { _abv_home_auth_access: jwt("me@abv.bg", Date.now() / 1000 + 3600) };
+  await window.__tabUpdated(99, { status: "complete" }, { id: 99, url: "https://home.abv.bg/" });
+  await sleep(20);
+  eq(L.tabsUpdated[0], [99, { url: "https://nm.abv.bg/" }], "signed in now: portal tab moved to the mailbox");
+  L.tabsUpdated = [];
+  await window.__tabUpdated(99, { status: "complete" }, { id: 99, url: "https://home.abv.bg/" });
+  await sleep(20);
+  ok(!L.tabsUpdated.length, "moved once only (no loop)");
+  /* a portal tab the add-on did not open is never touched */
+  await window.__tabUpdated(55, { status: "complete" }, { id: 55, url: "https://home.abv.bg/" });
+  await sleep(20);
+  ok(!L.tabsUpdated.length, "other abv.bg tabs are not touched");
+  /* nobody signed in: go to the mailbox, ABV asks to sign in there */
   window.__cookies = {};
   L.tabsCreated = [];
   await send({ type: "openAccount", email: "me@abv.bg" });
-  eq(L.tabsCreated[0] && L.tabsCreated[0].url, "https://home.abv.bg/", "nobody signed in: abv.bg sign-in with the address typed in");
+  eq(L.tabsCreated[0] && L.tabsCreated[0].url, "https://nm.abv.bg/", "nobody signed in: mailbox address, ABV shows sign-in");
+  ok((await browser.storage.local.get("abvLoginHint")).abvLoginHint, "nobody signed in: address hint stored for the sign-in page");
   /* expired or broken marker is treated as signed out, never trusted */
   window.__cookies = { _abv_home_auth_access: jwt("me@abv.bg", Date.now() / 1000 - 10) };
+  await browser.storage.local.remove("abvLoginHint");
   L.tabsCreated = [];
   await send({ type: "openAccount", email: "me@abv.bg" });
   ok((await browser.storage.local.get("abvLoginHint")).abvLoginHint, "expired marker: treated as signed out");
   window.__cookies = { _abv_home_auth_access: "garbage" };
   await send({ type: "openAccount", email: "me@abv.bg" });
   eq(L.tabsCreated.length, 2, "broken marker does not throw");
-  /* an open ABV tab is reused, not duplicated */
+  /* an open mailbox tab is reused, not duplicated or reloaded */
   window.__cookies = { _abv_home_auth_access: jwt("me@abv.bg", Date.now() / 1000 + 3600) };
-  window.__tabs = [{ id: 7, windowId: 1, active: false, url: "https://nm.abv.bg/" }];
+  window.__tabs = [{ id: 8, windowId: 1, active: true, url: "https://home.abv.bg/" }, { id: 7, windowId: 1, active: false, url: "https://nm.abv.bg/Main.html" }];
   L.tabsCreated = []; L.tabsUpdated = [];
   await send({ type: "openAccount", email: "me@abv.bg" });
-  ok(!L.tabsCreated.length && L.tabsUpdated[0][0] === 7 && !L.tabsUpdated[0][1].url, "open ABV tab is brought forward, not reloaded");
+  ok(!L.tabsCreated.length && L.tabsUpdated[0][0] === 7 && !L.tabsUpdated[0][1].url, "open mailbox tab is brought forward, not reloaded");
+  /* only the portal is open: that tab goes to the mailbox */
+  window.__tabs = [{ id: 8, windowId: 1, active: true, url: "https://home.abv.bg/" }];
+  L.tabsCreated = []; L.tabsUpdated = [];
+  await send({ type: "openAccount", email: "me@abv.bg" });
+  ok(!L.tabsCreated.length && L.tabsUpdated[0][0] === 8 && L.tabsUpdated[0][1].url === "https://nm.abv.bg/", "open portal tab is sent to the mailbox");
   window.__tabs = [];
+}
+
+/* ABV's list answer in several shapes, and a broken one. */
+async function t_shapes() {
+  const norm = (json) => Abv.findMessageArray(json).map((m) => Abv.normalizeMessage(m, "10")).filter(Boolean);
+  /* A: snake_case, separate sender fields, read flag as text, time in ms */
+  let rows = norm({ status: "ok", result: { messages: [
+    { msg_id: "71", subject: "A1", from_name: "Ана", from_email: "Ana@abv.bg", received_date: "1765000000000", is_read: "0", has_attachments: "1", short_text: "здрасти" },
+    { msg_id: "72", subject: "A2", from_name: "", from_email: "x@abv.bg", received_date: "1764990000000", is_read: "1" }
+  ] } });
+  ok(rows.length === 2 && rows[0].id === "71" && rows[0].from === "Ана" && rows[0].fromEmail === "ana@abv.bg" && rows[0].unread && rows[0].unreadKnown &&
+    rows[0].attachment && rows[0].snippet === "здрасти" && rows[0].time === 1765000000000 && !rows[1].unread, "shape A: snake_case fields");
+  /* B: messages keyed by id, CamelCase, IMAP-like flags */
+  rows = norm({ Result: { Data: { "81": { MsgId: 81, Subject: "B1 &#1041;", Sender: { Name: "Bob", Address: "bob@abv.bg" }, Date: "2026-12-12 10:00:00", Flags: ["\\Seen"] },
+    "82": { MsgId: 82, Subject: "B2", Sender: "Eve <eve@abv.bg>", Date: "2026-12-12 11:00:00", Flags: [] } } } });
+  ok(rows.length === 2 && rows[0].subject === "B1 Б" && rows[0].from === "Bob" && !rows[0].unread && rows[0].unreadKnown, "shape B: keyed by id, CamelCase, \\Seen flag");
+  /* C: no read flag at all: newest are shown, as many as ABV counts */
+  rows = norm({ result: { list: [{ id: 1, subject: "old", from: "a@b.bg", date: 1000000000 }, { id: 2, subject: "new", from: "a@b.bg", date: 1765000000 }, { id: 3, subject: "mid", from: "a@b.bg", date: 1500000000 }] } });
+  ok(rows.every((m) => !m.unreadKnown), "shape C: no read flag detected");
+  let u = Abv.unreadOnly(rows, 2, 10);
+  ok(u.guessed && u.messages.map((m) => m.id).join() === "2,3" && u.messages.every((m) => m.unread), "shape C: newest N shown when flags unknown");
+  u = Abv.unreadOnly(norm({ result: { messages: [{ id: 5, subject: "s", from: "a@b.bg", new: 1 }, { id: 6, subject: "t", from: "a@b.bg", new: 0 }] } }), 9, 10);
+  ok(!u.guessed && u.messages.length === 1 && u.messages[0].id === "5", "known flags: only unread kept");
+  /* broken: nothing that looks like a message */
+  eq(norm({ result: { foo: [{ bar: 1 }], total: 3 } }), [], "broken shape: no rows");
+  ok(Abv.hasEmptyList({ result: { messages: [] } }) && !Abv.hasEmptyList({ result: { foo: 1 } }), "empty list told apart from an unknown shape");
+  /* message/get without an id inside the body */
+  const raw = Abv.findMessageObject({ result: { message: { subject: "S", body_html: "<p>x</p>", from: "a@b.bg" } } });
+  const d = raw && Abv.normalizeDetail(raw, "10", "77");
+  ok(d && d.id === "77" && d.html === "<p>x</p>", "email body found without an id field");
+  /* shape report keeps no values */
+  const rep = JSON.stringify(Abv.shape({ result: { messages: [{ id: 9, subject: "Тайна", from: "spy@abv.bg", "spy@abv.bg": 1, date: 1765000000, seen: "0", access_token: "tok123" }] } }));
+  ok(!/Тайна|spy|tok123|1765000000/.test(rep) && /"subject":"string"/.test(rep) && /"\[array\]":1/.test(rep) && /<key>/.test(rep), "shape report has key names and types only");
+}
+
+async function t_listProblem() {
+  FX.reset();
+  await browser.storage.local.set({ options: { sound: "none" } });
+  await send({ type: "abvSignIn", email: "me@abv.bg", password: "right" });
+  const realFetch = window.fetch;
+  /* list answers 200 but in a shape nobody knows */
+  window.fetch = async (u, i) => (/messages\/get\/list|bootstrap/.test(String(u)) ? new Response(JSON.stringify({ result: { weird: [{ a: 1 }] } }), { status: 200 }) : realFetch(u, i));
+  let s = await checkAll();
+  ok(s.accounts[0].unread === 2 && s.accounts[0].listError && !s.accounts[0].error, "unknown list shape: counts kept, plain error set");
+  /* list answers with an empty list while ABV counts unread mail */
+  window.fetch = async (u, i) => (/messages\/get\/list|bootstrap/.test(String(u)) ? new Response(JSON.stringify({ result: { messages: [] } }), { status: 200 }) : realFetch(u, i));
+  s = await checkAll();
+  ok(s.accounts[0].can.list && s.accounts[0].listError, "empty list with unread mail: error set, not silent");
+  /* rows without read flags: the newest ones are shown */
+  window.fetch = async (u, i) => (/messages\/get\/list/.test(String(u)) ? new Response(JSON.stringify({ result: { items: [{ id: 1, subject: "a", from: "a@b.bg", date: 1765000000 }, { id: 2, subject: "b", from: "a@b.bg", date: 1765000100 }, { id: 3, subject: "c", from: "a@b.bg", date: 1700000000 }] } }), { status: 200 }) : realFetch(u, i));
+  s = await checkAll();
+  ok(s.accounts[0].unreadGuessed && s.accounts[0].messages.map((m) => m.id).join() === "2,1" && !s.accounts[0].listError, "no read flags: newest shown, as many as unread");
+  window.fetch = realFetch;
+  /* diagnostic info: structure only */
+  const r = await send({ type: "abvDiagnose", email: "me@abv.bg" });
+  ok(r.ok && /messages\/get\/list/.test(r.text) && /rowsFound/.test(r.text) && /"message"/.test(r.text), "diagnostic runs list and one email call");
+  ok(!/Среща|georgi|Георги|acc1|acc2|ref1|ref2|Здравей/.test(r.text), "diagnostic holds no email content and no token");
+  ok(FX.requests.filter((q) => /message\/get$/.test(q.url)).every((q) => /read=0/.test(q.body)), "diagnostic never marks an email as read");
 }
 
 async function t_prefill() {
@@ -254,7 +341,7 @@ async function t_folders_snooze() {
 }
 
 (async () => {
-  for (const t of [t_util, t_abvParse, t_abv, t_open, t_prefill, t_messages, t_options11, t_reading, t_folders_snooze]) {
+  for (const t of [t_util, t_abvParse, t_shapes, t_abv, t_listProblem, t_open, t_prefill, t_messages, t_options11, t_reading, t_folders_snooze]) {
     try { await t(); } catch (e) { results.push({ ok: false, name: t.name + " threw: " + e.message + " " + (e.stack || "").split("\n")[1] }); }
   }
   window.__done = true;

@@ -364,10 +364,13 @@ function renderList() {
         note.append(fix);
       }
       section.append(note);
+    } else if (acc.listError && !(acc.messages || []).length) {
+      section.append(listProblem(acc));
     } else if (listed(acc)) {
       const rows = (acc.messages || []).filter(matches);
       for (const m of rows) section.append(messageRow(acc, m, many));
       const where = ui.view.fid ? folderTitle(acc, ui.view.fid) : "";
+      if (acc.unreadGuessed && rows.length && !ui.query) section.append(el("div", "note", "Newest emails shown. ABV did not say which of them are unread."));
       if (!acc.unread && !rows.length) section.append(el("div", "note", where ? "No unread mail in " + where : "No unread mail. You're all caught up."));
       else if (!ui.query && acc.unread > rows.length) {
         const more = el("button", "note link-row", `${acc.unread - rows.length} more on abv.bg`);
@@ -390,6 +393,20 @@ function renderList() {
   }
   renderStatus();
   markSelected();
+}
+
+/* ABV gave a count but no emails this add-on could read: say so plainly. */
+function listProblem(acc) {
+  const box = el("div", "note error list-problem");
+  box.append(el("span", "", acc.listError + " "));
+  const open = el("button", "link", "Open mailbox");
+  open.type = "button";
+  open.addEventListener("click", () => openAccount(acc));
+  const help = el("button", "link", "Get diagnostic info");
+  help.type = "button";
+  help.addEventListener("click", openSettings);
+  box.append(open, document.createTextNode(" · "), help);
+  return box;
 }
 
 /* The bar above each account's mail: picture, "address (count)" and its tools. */
