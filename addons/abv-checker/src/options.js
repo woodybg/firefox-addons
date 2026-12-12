@@ -1,7 +1,7 @@
 "use strict";
 /* global MC */
 
-const ORIGINS = ["https://passport.abv.bg/*", "https://apis.abv.bg/*", "https://home.abv.bg/*", "https://nm.abv.bg/*"];
+const ORIGINS = ["https://*.abv.bg/*"];
 const $ = (id) => document.getElementById(id);
 const send = (msg) => browser.runtime.sendMessage(msg);
 

@@ -39,7 +39,7 @@ async function checkAccount(opts, acc, ctx) {
   if (acc.service === "abv") {
     let r;
     try {
-      r = await Abv.check(acc.stored, ctx.sessions[acc.email], opts);
+      r = await Abv.check(acc.stored, ctx.sessions[acc.email], Object.assign({}, opts, { readIds: (ctx.readIds || {})[acc.email] || [] }));
     } catch (e) {
       r = { service: "abv", id: "abv:" + acc.email, email: acc.email, unread: 0, messages: [], folders: [], can: {}, inboxUrl: Abv.INBOX_URL, error: "Could not reach ABV." };
     }
@@ -48,6 +48,9 @@ async function checkAccount(opts, acc, ctx) {
       acc.stored.refreshToken = r.newTokens.refreshToken;
       ctx.tokensChanged = true;
     }
+    /* Opened emails are remembered only while ABV still lists them. */
+    if (ctx.readIds && Array.isArray(r.readIdsSeen)) ctx.readIds[acc.email] = r.readIdsSeen;
+    delete r.readIdsSeen;
     /* Tokens never go into the state the popup reads. */
     delete r.newTokens;
     delete r.accessToken;
@@ -64,7 +67,8 @@ async function checkAll() {
     const accounts = [];
 
     const abvList = await getAbvAccounts();
-    const ctx = { sessions: await sessionGet("abvSessions", {}), tokensChanged: false };
+    const readBefore = await sessionGet("abvReadIds", {});
+    const ctx = { sessions: await sessionGet("abvSessions", {}), tokensChanged: false, readIds: Object.assign({}, readBefore) };
     for (const stored of abvList) {
       accounts.push(await checkAccount(opts, { service: "abv", email: stored.email, stored }, ctx));
     }
@@ -75,6 +79,14 @@ async function checkAll() {
     const sessionsNow = await sessionGet("abvSessions", {});
     for (const [email, s] of Object.entries(ctx.sessions)) if (nowEmails.has(email)) sessionsNow[email] = s;
     await browser.storage.session.set({ abvSessions: sessionsNow });
+    /* Keep ids opened while this check was running. */
+    const readNow = await sessionGet("abvReadIds", {});
+    for (const [email, ids] of Object.entries(readNow)) {
+      const added = (ids || []).filter((id) => !(readBefore[email] || []).includes(id));
+      if (added.length) ctx.readIds[email] = [...new Set([...(ctx.readIds[email] || []), ...added])];
+    }
+    for (const email of Object.keys(ctx.readIds)) if (!nowEmails.has(email)) delete ctx.readIds[email];
+    await browser.storage.session.set({ abvReadIds: ctx.readIds });
     if (ctx.tokensChanged) {
       const fresh = new Map(abvList.map((a) => [a.email, a.refreshToken]));
       await setAbvAccounts(nowList.map((a) => (fresh.has(a.email) ? { email: a.email, refreshToken: fresh.get(a.email) } : a)));
@@ -259,7 +271,7 @@ async function remind() {
    cannot either). What works: ABV's website keeps you signed in ("Remember
    me"), and Firefox can keep your password. So:
    - if ABV's site is signed in to this account, open the mailbox
-     (nm.abv.bg) straight away, or bring an open mailbox tab forward;
+     (nm.abv.bg/Mail.html) straight away, or bring an open mailbox tab forward;
    - if it is signed in to another ABV account, sign that one out and show the
      sign-in page with this address already typed in, so Firefox's saved
      password fills in and you only press Enter (or nothing at all);
@@ -294,7 +306,23 @@ const toMailbox = new Map();
 const TO_MAILBOX_MS = 10 * 60 * 1000;
 
 function isMailboxUrl(u) {
-  return typeof u === "string" && /^https:\/\/nm\.abv\.bg\//.test(u);
+  return typeof u === "string" && /^https:\/\/nm\d{0,3}\.abv\.bg\//.test(u);
+}
+
+/* The numbered webmail server ABV put you on (nm80.abv.bg and so on), as
+   last seen in an open tab. Only the host name is kept. */
+async function mailHost() {
+  const { abvMailHost } = await browser.storage.local.get("abvMailHost");
+  return Abv.isMailHost(abvMailHost) ? abvMailHost : "nm.abv.bg";
+}
+
+async function rememberMailHost(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "https:" || !Abv.isMailHost(u.hostname) || u.hostname === "nm.abv.bg" || !/^\/Mail\.html/.test(u.pathname)) return;
+    const { abvMailHost } = await browser.storage.local.get("abvMailHost");
+    if (abvMailHost !== u.hostname) await browser.storage.local.set({ abvMailHost: u.hostname });
+  } catch (e) { /* not a URL */ }
 }
 
 function isPortalUrl(u) {
@@ -311,48 +339,62 @@ async function maybeMoveToMailbox(tabId, url) {
   const who = await signedInAs();
   if (!who || (want.email && who !== want.email)) return;
   toMailbox.delete(tabId);
-  try { await browser.tabs.update(tabId, { url: Abv.MAIL_URL }); } catch (e) { /* tab gone */ }
+  try { await browser.tabs.update(tabId, { url: Abv.mailUrl(await mailHost(), want.fid, want.mid) }); } catch (e) { /* tab gone */ }
 }
 
 if (browser.tabs.onUpdated) {
   browser.tabs.onUpdated.addListener((tabId, info, tab) => {
-    if (!toMailbox.size || info.status !== "complete") return;
-    maybeMoveToMailbox(tabId, (tab && tab.url) || "");
+    if (info.status !== "complete") return;
+    const url = (tab && tab.url) || "";
+    if (isMailboxUrl(url)) rememberMailHost(url);
+    if (toMailbox.size) maybeMoveToMailbox(tabId, url);
   });
 }
 if (browser.tabs.onRemoved) browser.tabs.onRemoved.addListener((tabId) => toMailbox.delete(tabId));
 
-async function openAccount(email, background) {
+/* target: optional { fid, mid } to open that folder or that email inside
+   ABV's webmail. */
+async function openAccount(email, background, target) {
+  const t = target && typeof target === "object" ? { fid: Abv.cleanId(target.fid), mid: Abv.cleanId(target.mid) } : {};
   const who = await signedInAs();
-  if (who && (!email || who === email)) return openMailbox(background, null);
+  if (who && (!email || who === email)) return openMailbox(background, null, t);
   if (email) await browser.storage.local.set({ abvLoginHint: { email, exp: Date.now() + 2 * 60 * 1000 } });
   /* Another account is signed in: sign it out first, then ABV's sign-in page
-     comes up. Nobody signed in (or ABV's marker not found): go to the mailbox;
-     ABV shows its sign-in page first if it needs to. */
-  if (who) {
-    const tab = await openTab(Abv.LOGOUT_URL, background, false);
-    if (tab) toMailbox.set(tab.id, { email, until: Date.now() + TO_MAILBOX_MS });
-    return true;
-  }
-  return openMailbox(background, email);
-}
-
-/* An open mailbox tab is brought forward (never reloaded); else an open
-   ABV portal or sign-in tab is moved to the mailbox; else a new tab. */
-async function openMailbox(background, signingIn) {
-  const tab = await openTab(Abv.MAIL_URL, background, true);
-  if (tab && signingIn !== null) toMailbox.set(tab.id, { email: signingIn || "", until: Date.now() + TO_MAILBOX_MS });
+     comes up. Nobody signed in: ABV's sign-in page on home.abv.bg (the
+     mailbox itself only says "invalid session" then). Either way the tab is
+     moved on to the mailbox once ABV shows its portal signed in. */
+  const tab = await openTab(who ? Abv.LOGOUT_URL : Abv.HOME_URL, background, false);
+  if (tab) toMailbox.set(tab.id, { email, fid: t.fid, mid: t.mid, until: Date.now() + TO_MAILBOX_MS });
   return true;
 }
 
-async function openTab(url, background, reuseMailbox) {
+/* An open mailbox tab is brought forward (and only its #address changed,
+   which ABV's webmail follows without reloading); else an open ABV portal or
+   sign-in tab is moved to the mailbox; else a new tab. */
+async function openMailbox(background, signingIn, target) {
+  const t = target || {};
+  const url = Abv.mailUrl(await mailHost(), t.fid, t.mid);
+  const tab = await openTab(url, background, true, !!(t.fid || t.mid));
+  if (tab && signingIn !== null) toMailbox.set(tab.id, { email: signingIn || "", fid: t.fid, mid: t.mid, until: Date.now() + TO_MAILBOX_MS });
+  return true;
+}
+
+async function openTab(url, background, reuseMailbox, goThere) {
   let tabs = [];
-  try { tabs = await browser.tabs.query({ url: ["https://home.abv.bg/*", "https://nm.abv.bg/*", "https://id.abv.bg/*"] }); } catch (e) { tabs = []; }
+  try { tabs = await browser.tabs.query({ url: ["https://*.abv.bg/*"] }); } catch (e) { tabs = []; }
+  tabs = tabs.filter((t) => typeof t.url === "string" && /^https:\/\/(home|id|nm\d{0,3})\.abv\.bg\//.test(t.url));
   const pickTab = (list) => list.find((t) => t.active) || list[0];
-  const mailTab = reuseMailbox ? pickTab(tabs.filter((t) => isMailboxUrl(t.url))) : null;
+  const mailTab = reuseMailbox ? pickTab(tabs.filter((t) => isMailboxUrl(t.url) && /\/Mail\.html/.test(t.url))) : null;
   let tab;
   if (mailTab) {
-    tab = await browser.tabs.update(mailTab.id, { active: !background });
+    rememberMailHost(mailTab.url);
+    /* Same server as the open tab, so ABV's session there is used. */
+    let props = { active: !background };
+    if (goThere) {
+      const h = Abv.mailUrl(new URL(mailTab.url).hostname, "", "");
+      props = { active: !background, url: h + (url.includes("#") ? url.slice(url.indexOf("#")) : "") };
+    }
+    tab = await browser.tabs.update(mailTab.id, props);
   } else if (tabs.length) {
     const other = pickTab(tabs.filter((t) => !isMailboxUrl(t.url))) || pickTab(tabs);
     tab = await browser.tabs.update(other.id, { url, active: !background });
@@ -497,7 +539,9 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   if (!fromOwnPage(sender) || !msg || typeof msg.type !== "string") return undefined;
   switch (msg.type) {
     case "check": return checkAll();
-    case "openAccount": return openAccount(MC.cleanEmail(msg.email), msg.background === true);
+    case "openAccount": return openAccount(MC.cleanEmail(msg.email), msg.background === true,
+      msg.target && typeof msg.target === "object" ? { fid: msg.target.fid, mid: msg.target.mid } : null);
+    case "download": return downloadAttachment(str(msg.accountId, 300), Abv.cleanId(msg.fid), Abv.cleanId(msg.id), Abv.cleanId(msg.aid), str(msg.name, 200));
     case "getState": return getState();
     case "ack": return ackSeen();
     case "dnd": return setDnd(msg.minutes === "tomorrow" ? "tomorrow" : Number(msg.minutes));
@@ -577,6 +621,26 @@ async function abvRemove(email) {
    These use the account's short-lived key from memory, getting a new one
    from the stored sign-in key when it has run out. */
 
+/* Attachments download from ABV's webmail with the browser's own ABV
+   session (signed in on abv.bg), the way ABV's site does it. The add-on's
+   token is never sent there. */
+async function downloadAttachment(accountId, fid, id, aid, name) {
+  const { acc } = await findAccount(accountId);
+  if (!acc) return { ok: false, error: "Account not available." };
+  const url = Abv.attachmentUrl(await mailHost(), fid || acc.inboxFid, id, aid, name);
+  if (!url) {
+    await openAccount(acc.email, false, { fid: fid || acc.inboxFid, mid: id });
+    return { ok: true, opened: true };
+  }
+  /* Only when abv.bg is signed in to this account; otherwise sign in first. */
+  if ((await signedInAs()) !== acc.email) {
+    await openAccount(acc.email, false, { fid: fid || acc.inboxFid, mid: id });
+    return { ok: true, opened: true };
+  }
+  await browser.tabs.create({ url, active: false });
+  return { ok: true };
+}
+
 /* Settings > Accounts > Copy diagnostic info: the shape of ABV's answers only. */
 async function abvDiagnose(email) {
   const stored = (await getAbvAccounts()).find((a) => a.email === email);
@@ -623,13 +687,33 @@ async function withAccess(stored, fn) {
 
 /* Takes one email out of the stored list right away (read or snoozed), so
    the popup and the count change without waiting for the next check. */
-async function dropFromState(state, accountId, id) {
+async function dropFromState(state, accountId, id, fid) {
   const acc = state && state.accounts.find((a) => a.id === accountId);
   if (!acc || !Array.isArray(acc.messages)) return;
   const before = acc.messages.length;
   acc.messages = acc.messages.filter((m) => m.id !== id);
-  acc.unread = Math.max(0, (acc.unread || 0) - (before - acc.messages.length));
+  const gone = before - acc.messages.length;
+  acc.unread = Math.max(0, (acc.unread || 0) - gone);
+  if (gone && Array.isArray(acc.folders)) {
+    const f = acc.folders.find((x) => x.id === (fid || acc.inboxFid));
+    if (f) f.unread = Math.max(0, f.unread - gone);
+    acc.folders = acc.folders.filter((x) => x.unread > 0);
+  }
   await saveState(state);
+}
+
+/* Opening an email in the popup makes it read on ABV (ABV's service does
+   that whatever the add-on asks), so it is taken out of the unread list and
+   the counts at once, remembered as read until ABV's list agrees, and the
+   counts are then checked again with ABV. */
+async function rememberRead(state, accountId, id, fid) {
+  const acc = state && state.accounts.find((a) => a.id === accountId);
+  if (acc) {
+    const r = await sessionGet("abvReadIds", {});
+    r[acc.email] = [...new Set([...(r[acc.email] || []), id])].slice(-500);
+    await browser.storage.session.set({ abvReadIds: r });
+  }
+  await dropFromState(state, accountId, id, fid);
 }
 
 async function readMessage(accountId, fid, id, mark) {
@@ -643,11 +727,12 @@ async function readMessage(accountId, fid, id, mark) {
     res = { error: "Could not reach ABV." };
   }
   if (!res || res.error || !res.message) return { ok: false, error: (res && res.error) || "Could not load this email here." };
-  if (mark) {
-    await dropFromState(state, accountId, id);
+  const wasUnread = (acc.messages || []).some((m) => m.id === id);
+  if (wasUnread || mark) {
+    await rememberRead(state, accountId, id, fid);
     checkAll();
   }
-  return { ok: true, message: res.message };
+  return { ok: true, message: res.message, markedRead: wasUnread || mark };
 }
 
 /* ABV's app marks an email as read by fetching it with read=1. Whether it
@@ -674,6 +759,8 @@ async function markRead(accountId, fid, id) {
     const view = await folderView(accountId, fid);
     if (view.ok && !view.account.unreadGuessed && view.account.messages.some((m) => m.id === id)) return { ok: false, error: "ABV did not mark it as read. Open it on abv.bg instead." };
   }
+  /* ABV agreed: remember it as read too, in case its list lags behind. */
+  await rememberRead(await getState(), accountId, id, fid);
   return { ok: true };
 }
 

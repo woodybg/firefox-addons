@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ABV Checker",
   "short_name": "ABV Checker",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "description": "New ABV.bg mail on the toolbar button, with notifications. Read, snooze and mark emails as read in the popup. Your password is never stored. No tracking.",
   "browser_specific_settings": {
     "gecko": {
@@ -35,11 +35,7 @@
     "cookies"
   ],
   "host_permissions": [
-    "https://passport.abv.bg/*",
-    "https://apis.abv.bg/*",
-    "https://home.abv.bg/*",
-    "https://id.abv.bg/*",
-    "https://nm.abv.bg/*"
+    "https://*.abv.bg/*"
   ],
   "background": {
     "scripts": [

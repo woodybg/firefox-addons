@@ -93,17 +93,17 @@ async function t_open() {
   FX.reset();
   const L = window.__log;
   const jwt = (sub, exp) => "x." + btoa(JSON.stringify({ sub, exp })).replace(/=+$/, "") + ".y";
-  eq(Abv.INBOX_URL, "https://nm.abv.bg/", "mailbox address is ABV webmail, not the portal");
+  eq(Abv.INBOX_URL, "https://nm.abv.bg/Mail.html", "mailbox address is ABV webmail, not the portal");
   /* signed in to this account: open the mailbox, no sign-in hint left behind */
   window.__cookies = { _abv_home_auth_access: jwt("me@abv.bg", Date.now() / 1000 + 3600) };
   L.tabsCreated = []; await browser.storage.local.remove("abvLoginHint");
   await send({ type: "openAccount", email: "me@abv.bg" });
-  eq(L.tabsCreated[0] && L.tabsCreated[0].url, "https://nm.abv.bg/", "signed in: opens the mailbox directly");
+  eq(L.tabsCreated[0] && L.tabsCreated[0].url, "https://nm.abv.bg/Mail.html", "signed in: opens the mailbox directly");
   ok(!(await browser.storage.local.get("abvLoginHint")).abvLoginHint, "signed in: no address hint stored");
   /* toolbar "open abv.bg" with no account named, signed in: mailbox too */
   L.tabsCreated = [];
   await openAccount("");
-  eq(L.tabsCreated[0] && L.tabsCreated[0].url, "https://nm.abv.bg/", "open-site without an account: mailbox");
+  eq(L.tabsCreated[0] && L.tabsCreated[0].url, "https://nm.abv.bg/Mail.html", "open-site without an account: mailbox");
   /* signed in to another account: sign that one out, address typed in for this one */
   window.__cookies = { _abv_home_auth_access: jwt("other@abv.bg", Date.now() / 1000 + 3600) };
   L.tabsCreated = []; L.tabsUpdated = [];
@@ -118,7 +118,7 @@ async function t_open() {
   window.__cookies = { _abv_home_auth_access: jwt("me@abv.bg", Date.now() / 1000 + 3600) };
   await window.__tabUpdated(99, { status: "complete" }, { id: 99, url: "https://home.abv.bg/" });
   await sleep(20);
-  eq(L.tabsUpdated[0], [99, { url: "https://nm.abv.bg/" }], "signed in now: portal tab moved to the mailbox");
+  eq(L.tabsUpdated[0], [99, { url: "https://nm.abv.bg/Mail.html" }], "signed in now: portal tab moved to the mailbox");
   L.tabsUpdated = [];
   await window.__tabUpdated(99, { status: "complete" }, { id: 99, url: "https://home.abv.bg/" });
   await sleep(20);
@@ -131,7 +131,7 @@ async function t_open() {
   window.__cookies = {};
   L.tabsCreated = [];
   await send({ type: "openAccount", email: "me@abv.bg" });
-  eq(L.tabsCreated[0] && L.tabsCreated[0].url, "https://nm.abv.bg/", "nobody signed in: mailbox address, ABV shows sign-in");
+  eq(L.tabsCreated[0] && L.tabsCreated[0].url, "https://home.abv.bg/", "nobody signed in: ABV sign-in page, moved to the mailbox after");
   ok((await browser.storage.local.get("abvLoginHint")).abvLoginHint, "nobody signed in: address hint stored for the sign-in page");
   /* expired or broken marker is treated as signed out, never trusted */
   window.__cookies = { _abv_home_auth_access: jwt("me@abv.bg", Date.now() / 1000 - 10) };
@@ -144,7 +144,7 @@ async function t_open() {
   eq(L.tabsCreated.length, 2, "broken marker does not throw");
   /* an open mailbox tab is reused, not duplicated or reloaded */
   window.__cookies = { _abv_home_auth_access: jwt("me@abv.bg", Date.now() / 1000 + 3600) };
-  window.__tabs = [{ id: 8, windowId: 1, active: true, url: "https://home.abv.bg/" }, { id: 7, windowId: 1, active: false, url: "https://nm.abv.bg/Main.html" }];
+  window.__tabs = [{ id: 8, windowId: 1, active: true, url: "https://home.abv.bg/" }, { id: 7, windowId: 1, active: false, url: "https://nm80.abv.bg/Mail.html#inbox:fid/10" }];
   L.tabsCreated = []; L.tabsUpdated = [];
   await send({ type: "openAccount", email: "me@abv.bg" });
   ok(!L.tabsCreated.length && L.tabsUpdated[0][0] === 7 && !L.tabsUpdated[0][1].url, "open mailbox tab is brought forward, not reloaded");
@@ -152,7 +152,7 @@ async function t_open() {
   window.__tabs = [{ id: 8, windowId: 1, active: true, url: "https://home.abv.bg/" }];
   L.tabsCreated = []; L.tabsUpdated = [];
   await send({ type: "openAccount", email: "me@abv.bg" });
-  ok(!L.tabsCreated.length && L.tabsUpdated[0][0] === 8 && L.tabsUpdated[0][1].url === "https://nm.abv.bg/", "open portal tab is sent to the mailbox");
+  ok(!L.tabsCreated.length && L.tabsUpdated[0][0] === 8 && /^https:\/\/nm(80)?\.abv\.bg\/Mail\.html$/.test(L.tabsUpdated[0][1].url), "open portal tab is sent to the mailbox");
   window.__tabs = [];
 }
 
@@ -258,7 +258,18 @@ async function t_reading() {
   FX.requests = [];
   let r = await send({ type: "read", accountId: acc.id, fid: "10", id: "501" });
   ok(r.ok && r.message.subject === "Среща в петък" && /петък/.test(r.message.html), "reads one email for the popup");
-  eq(r.message.attachments, [{ name: "plan.pdf", size: 2048 }], "attachment names and sizes");
+  eq(r.message.attachments.map((a) => [a.name, a.size]), [["plan.pdf", 2048]], "attachment names and sizes");
+  ok(r.markedRead, "opening an unread email counts as reading it (ABV marks it read itself)");
+  s = await send({ type: "getState" });
+  ok(!s.accounts[0].messages.some((m) => m.id === "501") && s.accounts[0].unread === acc.unread - 1, "opened email leaves the unread list and the count drops at once");
+  ok(s.accounts[0].folders.find((f) => f.id === "10").unread === acc.folders.find((f) => f.id === "10").unread - 1, "folder count drops too");
+  const lastBadge = window.__log.badge[window.__log.badge.length - 1];
+  ok(String(lastBadge) === String(acc.unread - 1), "toolbar badge drops at once (" + lastBadge + ")");
+  eq((await browser.storage.session.get("abvReadIds")).abvReadIds["me@abv.bg"], ["501"], "opened id remembered as read");
+  s = await checkAll();
+  ok(!s.accounts[0].messages.some((m) => m.id === "501"), "stays out after the next check even though ABV still lists it unread");
+  await browser.storage.session.remove("abvReadIds");
+  s = await checkAll();
   ok(/Me/.test(r.message.to) && /other@abv\.bg/.test(r.message.cc), "to and cc as text");
   const q = FX.requests.find((x) => /message\/get/.test(x.url));
   ok(q && new URLSearchParams(q.body).get("read") === "0", "reading alone asks ABV not to mark it read");
@@ -288,6 +299,7 @@ async function t_reading() {
   ok(!FX.requests.some((x) => /move|mark\/|flag|send|delete/.test(x.url)), "no move, flag, send or delete calls ever");
 
   /* an expired short-lived key is renewed */
+  await sleep(100);
   await browser.storage.session.set({ abvSessions: { "me@abv.bg": { accessToken: "old", expiresAt: Date.now() - 1 } } });
   FX.requests = [];
   r = await send({ type: "read", accountId: acc.id, fid: "10", id: "503" });
@@ -340,8 +352,58 @@ async function t_folders_snooze() {
   ok(window.__log.notifications.some((n) => /^Back from snooze/.test(n.title)), "with a notification");
 }
 
+async function t_v116() {
+  /* webmail addresses, as ABV's own webmail builds them */
+  eq(Abv.mailUrl("nm80.abv.bg", "10", "12345"), "https://nm80.abv.bg/Mail.html#message:fid/10:mid/12345", "email address in the webmail");
+  eq(Abv.mailUrl("", "11", ""), "https://nm.abv.bg/Mail.html#inbox:fid/11", "folder address in the webmail");
+  eq(Abv.mailUrl("evil.example", "", ""), "https://nm.abv.bg/Mail.html", "only abv.bg mail servers used");
+  eq(Abv.mailUrl("nm80.abv.bg", "10", "x:y"), "https://nm80.abv.bg/Mail.html#inbox:fid/10", "odd email id never put in the address");
+  eq(Abv.attachmentUrl("nm80.abv.bg", "10", "5", "2", "план.pdf"), "https://nm80.abv.bg/email/dl?mid=5&fid=10&aid=2&an=%D0%BF%D0%BB%D0%B0%D0%BD.pdf", "attachment download address");
+  eq(Abv.attachmentUrl("nm80.abv.bg", "10", "5", "", "a"), "", "no attachment id, no download address");
+  ok(!/token|acc1/.test(Abv.attachmentUrl("nm80.abv.bg", "10", "5", "2", "a")), "no token in webmail addresses");
+  /* remembered-read ids with rows that carry no read flag */
+  const rows = [3, 2, 1].map((i) => Abv.normalizeMessage({ id: i, subject: "s" + i, from: "a@b.bg", date: 1765000000 + i }, "10"));
+  const opened = new Set(["3"]);
+  const u = Abv.unreadOnly(rows.filter((m) => !opened.has(m.id)), 1, 10);
+  eq(u.messages.map((m) => m.id), ["2"], "flagless rows: an opened email is not shown again as one of the newest");
+
+  FX.reset();
+  await browser.storage.local.set({ options: { sound: "none" } });
+  await send({ type: "abvSignIn", email: "me@abv.bg", password: "right" });
+  let s = await checkAll();
+  const acc = s.accounts[0];
+  const L = window.__log;
+  const jwt = (sub, exp) => "x." + btoa(JSON.stringify({ sub, exp })).replace(/=+$/, "") + ".y";
+  window.__cookies = { _abv_home_auth_access: jwt("me@abv.bg", Date.now() / 1000 + 3600) };
+  /* the numbered mail server is learned from an open webmail tab and reused */
+  await browser.storage.local.remove("abvMailHost");
+  window.__tabUpdated(5, { status: "complete" }, { id: 5, url: "https://nm80.abv.bg/Mail.html#inbox:fid/10" });
+  await sleep(30);
+  eq((await browser.storage.local.get("abvMailHost")).abvMailHost, "nm80.abv.bg", "numbered mail server remembered (host name only)");
+  L.tabsCreated = []; L.tabsUpdated = [];
+  await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "501" } });
+  eq(L.tabsCreated[0] && L.tabsCreated[0].url, "https://nm80.abv.bg/Mail.html#message:fid/10:mid/501", "Open on abv.bg goes to that email on your mail server");
+  /* an open webmail tab is reused: only its #address changes */
+  window.__tabs = [{ id: 7, windowId: 1, active: false, url: "https://nm80.abv.bg/Mail.html#inbox:fid/10" }];
+  L.tabsCreated = []; L.tabsUpdated = [];
+  await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "502" } });
+  ok(!L.tabsCreated.length && L.tabsUpdated[0][0] === 7 && L.tabsUpdated[0][1].url === "https://nm80.abv.bg/Mail.html#message:fid/10:mid/502", "open webmail tab is moved to the email");
+  window.__tabs = [];
+  /* attachments */
+  L.tabsCreated = [];
+  let r = await send({ type: "download", accountId: acc.id, fid: "10", id: "501", aid: "2", name: "plan.pdf" });
+  ok(r.ok && !r.opened && L.tabsCreated[0].url === "https://nm80.abv.bg/email/dl?mid=501&fid=10&aid=2&an=plan.pdf" && L.tabsCreated[0].active === false, "attachment downloads from your ABV webmail");
+  window.__cookies = {};
+  L.tabsCreated = [];
+  r = await send({ type: "download", accountId: acc.id, fid: "10", id: "501", aid: "2", name: "plan.pdf" });
+  ok(r.ok && r.opened && L.tabsCreated[0].url === "https://home.abv.bg/", "not signed in on abv.bg: sign-in page first, no download");
+  r = await send({ type: "download", accountId: acc.id, fid: "10", id: "501", aid: "../x", name: "a" });
+  ok(r.ok && r.opened, "bad attachment id: opens the email instead");
+  window.__cookies = {};
+}
+
 (async () => {
-  for (const t of [t_util, t_abvParse, t_shapes, t_abv, t_listProblem, t_open, t_prefill, t_messages, t_options11, t_reading, t_folders_snooze]) {
+  for (const t of [t_util, t_abvParse, t_shapes, t_abv, t_listProblem, t_open, t_prefill, t_messages, t_options11, t_reading, t_folders_snooze, t_v116]) {
     try { await t(); } catch (e) { results.push({ ok: false, name: t.name + " threw: " + e.message + " " + (e.stack || "").split("\n")[1] }); }
   }
   window.__done = true;

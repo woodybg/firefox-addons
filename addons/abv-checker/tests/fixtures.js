@@ -3,6 +3,7 @@
 window.FX = {};
 FX.requests = [];
 FX.reset = function () {
+  if (window.browser && browser.storage && browser.storage.session) browser.storage.session.remove("abvReadIds");
   const now = Math.floor(Date.now() / 1000);
   FX.abv = {
     folders: [
