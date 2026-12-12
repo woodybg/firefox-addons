@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Mail Checker for ABV and Gmail",
   "short_name": "Mail Checker",
-  "version": "2.2.6",
+  "version": "2.2.7",
   "description": "Unread mail for ABV.bg and Gmail: read, archive, delete and reply from the toolbar. No passwords stored, no tracking, no third-party requests.",
   "browser_specific_settings": {
     "gecko": {
@@ -20,7 +20,10 @@
     }
   },
   "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
     "48": "icons/icon-48.png",
+    "64": "icons/icon-64.png",
     "96": "icons/icon-96.png",
     "128": "icons/icon-128.png"
   },
@@ -50,13 +53,23 @@
   },
   "action": {
     "default_title": "Mail Checker",
-    "default_icon": "icons/icon.svg",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "64": "icons/icon-64.png"
+    },
     "default_popup": "popup.html"
   },
   "sidebar_action": {
     "default_title": "Mail",
     "default_panel": "popup.html?view=sidebar",
-    "default_icon": "icons/icon.svg",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "64": "icons/icon-64.png"
+    },
     "open_at_install": false
   },
   "commands": {
