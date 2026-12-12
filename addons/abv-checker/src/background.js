@@ -329,17 +329,36 @@ function isPortalUrl(u) {
   return typeof u === "string" && /^https:\/\/(www\.)?(home\.)?abv\.bg\/?(\?[^#]*)?(#.*)?$/.test(u);
 }
 
+/* ABV's webmail only works after ABV's own portal has handed the sign-in
+   over to it: going straight to Mail.html answers "Невалидна сесия" (invalid
+   session). So a tab this add-on opens goes to the portal first; once ABV
+   shows it signed in to the right account, ABV's own "Поща" link there is
+   followed (by login-prefill.js, only when asked here, only in that tab).
+   When the tab then reaches Mail.html, the folder or email is selected with
+   the webmail's own #address. */
 async function maybeMoveToMailbox(tabId, url) {
   const want = toMailbox.get(tabId);
   if (!want) return;
-  if (Date.now() > want.until || isMailboxUrl(url)) { toMailbox.delete(tabId); return; }
-  if (!isPortalUrl(url)) return;
-  /* Only once ABV says someone (the right account) is signed in, so ABV's
-     sign-in page on home.abv.bg is left alone; and only once per tab. */
+  if (Date.now() > want.until) { toMailbox.delete(tabId); return; }
+  if (isMailboxUrl(url) && /\/Mail\.html/.test(url)) {
+    toMailbox.delete(tabId);
+    if (want.fid || want.mid) {
+      const u = new URL(url);
+      const target = Abv.mailUrl(u.hostname, want.fid, want.mid);
+      if (target !== url) { try { await browser.tabs.update(tabId, { url: target }); } catch (e) { /* tab gone */ } }
+    }
+    return;
+  }
+  if (!isPortalUrl(url) || want.followed) return;
+  /* Only once ABV says the right account is signed in, so ABV's sign-in
+     page on home.abv.bg is left alone; and only once per tab. */
   const who = await signedInAs();
   if (!who || (want.email && who !== want.email)) return;
-  toMailbox.delete(tabId);
-  try { await browser.tabs.update(tabId, { url: Abv.mailUrl(await mailHost(), want.fid, want.mid) }); } catch (e) { /* tab gone */ }
+  want.followed = true;
+  let r = null;
+  try { r = await browser.tabs.sendMessage(tabId, { type: "abvFollowMailLink" }); } catch (e) { r = null; }
+  if (r && r.ok && typeof r.host === "string") rememberMailHost("https://" + r.host + "/Mail.html");
+  else toMailbox.delete(tabId); /* no "Поща" link found: the portal stays, never an error page */
 }
 
 if (browser.tabs.onUpdated) {
@@ -352,55 +371,54 @@ if (browser.tabs.onUpdated) {
 }
 if (browser.tabs.onRemoved) browser.tabs.onRemoved.addListener((tabId) => toMailbox.delete(tabId));
 
+/* The open webmail tab, if any (a Mail.html tab on an nm server). */
+async function openMailTab() {
+  let tabs = [];
+  try { tabs = await browser.tabs.query({ url: ["https://*.abv.bg/*"] }); } catch (e) { tabs = []; }
+  const mail = tabs.filter((t) => isMailboxUrl(t.url) && /\/Mail\.html/.test(t.url));
+  return mail.find((t) => t.active) || mail[0] || null;
+}
+
 /* target: optional { fid, mid } to open that folder or that email inside
    ABV's webmail. */
 async function openAccount(email, background, target) {
   const t = target && typeof target === "object" ? { fid: Abv.cleanId(target.fid), mid: Abv.cleanId(target.mid) } : {};
   const who = await signedInAs();
-  if (who && (!email || who === email)) return openMailbox(background, null, t);
-  if (email) await browser.storage.local.set({ abvLoginHint: { email, exp: Date.now() + 2 * 60 * 1000 } });
-  /* Another account is signed in: sign it out first, then ABV's sign-in page
-     comes up. Nobody signed in: ABV's sign-in page on home.abv.bg (the
-     mailbox itself only says "invalid session" then). Either way the tab is
-     moved on to the mailbox once ABV shows its portal signed in. */
-  const tab = await openTab(who ? Abv.LOGOUT_URL : Abv.HOME_URL, background, false);
-  if (tab) toMailbox.set(tab.id, { email, fid: t.fid, mid: t.mid, until: Date.now() + TO_MAILBOX_MS });
+  if (who && (!email || who === email)) {
+    /* An open webmail tab already has ABV's session: use it. */
+    const mailTab = await openMailTab();
+    if (mailTab) {
+      rememberMailHost(mailTab.url);
+      const props = { active: !background };
+      if (t.fid || t.mid) props.url = Abv.mailUrl(new URL(mailTab.url).hostname, t.fid, t.mid);
+      const tab = await browser.tabs.update(mailTab.id, props);
+      if (tab && !background && browser.windows) { try { await browser.windows.update(tab.windowId, { focused: true }); } catch (e) { /* none */ } }
+      return true;
+    }
+  } else if (email) {
+    await browser.storage.local.set({ abvLoginHint: { email, exp: Date.now() + 2 * 60 * 1000 } });
+  }
+  /* Through ABV's portal: signed in, it hands over to the webmail; signed in
+     to another account, sign that one out first; nobody signed in, ABV's
+     sign-in page with the address typed in. */
+  const url = who && email && who !== email ? Abv.LOGOUT_URL : Abv.HOME_URL;
+  const tab = await openTab(url, background);
+  if (tab) {
+    toMailbox.set(tab.id, { email: email || who || "", fid: t.fid, mid: t.mid, until: Date.now() + TO_MAILBOX_MS });
+    /* Already on the portal and signed in: no page load will tell us. */
+    if (url === Abv.HOME_URL && tab.status === "complete" && isPortalUrl(tab.url)) maybeMoveToMailbox(tab.id, tab.url);
+  }
   return true;
 }
 
-/* An open mailbox tab is brought forward (and only its #address changed,
-   which ABV's webmail follows without reloading); else an open ABV portal or
-   sign-in tab is moved to the mailbox; else a new tab. */
-async function openMailbox(background, signingIn, target) {
-  const t = target || {};
-  const url = Abv.mailUrl(await mailHost(), t.fid, t.mid);
-  const tab = await openTab(url, background, true, !!(t.fid || t.mid));
-  if (tab && signingIn !== null) toMailbox.set(tab.id, { email: signingIn || "", fid: t.fid, mid: t.mid, until: Date.now() + TO_MAILBOX_MS });
-  return true;
-}
-
-async function openTab(url, background, reuseMailbox, goThere) {
+async function openTab(url, background) {
   let tabs = [];
   try { tabs = await browser.tabs.query({ url: ["https://*.abv.bg/*"] }); } catch (e) { tabs = []; }
-  tabs = tabs.filter((t) => typeof t.url === "string" && /^https:\/\/(home|id|nm\d{0,3})\.abv\.bg\//.test(t.url));
-  const pickTab = (list) => list.find((t) => t.active) || list[0];
-  const mailTab = reuseMailbox ? pickTab(tabs.filter((t) => isMailboxUrl(t.url) && /\/Mail\.html/.test(t.url))) : null;
-  let tab;
-  if (mailTab) {
-    rememberMailHost(mailTab.url);
-    /* Same server as the open tab, so ABV's session there is used. */
-    let props = { active: !background };
-    if (goThere) {
-      const h = Abv.mailUrl(new URL(mailTab.url).hostname, "", "");
-      props = { active: !background, url: h + (url.includes("#") ? url.slice(url.indexOf("#")) : "") };
-    }
-    tab = await browser.tabs.update(mailTab.id, props);
-  } else if (tabs.length) {
-    const other = pickTab(tabs.filter((t) => !isMailboxUrl(t.url))) || pickTab(tabs);
-    tab = await browser.tabs.update(other.id, { url, active: !background });
-  } else {
-    tab = await browser.tabs.create({ url, active: !background });
-  }
+  /* An open portal or sign-in tab is reused, never a webmail tab. */
+  tabs = tabs.filter((t) => typeof t.url === "string" && /^https:\/\/(home|id)\.abv\.bg\//.test(t.url));
+  const other = tabs.find((t) => t.active) || tabs[0];
+  const tab = other ? await browser.tabs.update(other.id, { url, active: !background })
+    : await browser.tabs.create({ url, active: !background });
   if (tab && !background && browser.windows) {
     try { await browser.windows.update(tab.windowId, { focused: true }); } catch (e) { /* no window API */ }
   }
@@ -632,12 +650,16 @@ async function downloadAttachment(accountId, fid, id, aid, name) {
     await openAccount(acc.email, false, { fid: fid || acc.inboxFid, mid: id });
     return { ok: true, opened: true };
   }
-  /* Only when abv.bg is signed in to this account; otherwise sign in first. */
-  if ((await signedInAs()) !== acc.email) {
+  /* Only with ABV's webmail open and signed in to this account: the
+     download needs the webmail's own session. Otherwise the email is opened
+     on abv.bg (through ABV's portal) to download it there. */
+  const mailTab = await openMailTab();
+  if ((await signedInAs()) !== acc.email || !mailTab) {
     await openAccount(acc.email, false, { fid: fid || acc.inboxFid, mid: id });
     return { ok: true, opened: true };
   }
-  await browser.tabs.create({ url, active: false });
+  const host = new URL(mailTab.url).hostname;
+  await browser.tabs.create({ url: Abv.attachmentUrl(host, fid || acc.inboxFid, id, aid, name), active: false });
   return { ok: true };
 }
 
