@@ -2,7 +2,40 @@
 /* Runs only on ABV's sign-in pages (id.abv.bg, home.abv.bg). When you clicked
    an account in ABV Checker in the last two minutes, it types that account's
    address into the "username" box so Firefox's saved password for it can be
-   used. It never reads, writes or sees a password, and does nothing otherwise. */
+   used. It never reads, writes or sees a password, and does nothing otherwise.
+
+   Second job, only when ABV Checker's background asks for it in a tab it
+   opened itself: on ABV's portal (signed in), follow ABV's own "Поща" link,
+   so ABV hands the sign-in over to its webmail. Web pages cannot send this
+   request; only the add-on can. */
+(() => {
+  if (!browser.runtime || !browser.runtime.onMessage || location.hostname !== "home.abv.bg") return;
+  const MAIL_HOST = /^nm\d{0,3}\.abv\.bg$/;
+  const findLink = () => {
+    const links = [...document.querySelectorAll("a[href]")];
+    const ok = (a) => { try { const u = new URL(a.href); return u.protocol === "https:" && /(^|\.)abv\.bg$/.test(u.hostname); } catch (e) { return false; } };
+    return links.find((a) => ok(a) && MAIL_HOST.test(new URL(a.href).hostname)) ||
+      links.find((a) => ok(a) && /^(Поща|Входящи|Моята поща)\b/i.test((a.textContent || a.title || "").trim()) && !/#$/.test(a.href));
+  };
+  browser.runtime.onMessage.addListener((msg, sender) => {
+    if (!msg || msg.type !== "abvFollowMailLink" || (sender && sender.id && sender.id !== browser.runtime.id)) return undefined;
+    return new Promise((resolve) => {
+      let tries = 0;
+      const look = () => {
+        const a = findLink();
+        if (a) {
+          const host = new URL(a.href).hostname;
+          resolve({ ok: true, host: MAIL_HOST.test(host) ? host : "" });
+          location.assign(a.href);
+          return;
+        }
+        if (++tries > 40) { resolve({ ok: false }); return; }
+        setTimeout(look, 250);
+      };
+      look();
+    });
+  });
+})();
 (() => {
   const KEY = "abvLoginHint";
   let done = false;
