@@ -30,6 +30,11 @@
           "version": "1.1.5",
           "update_link": "https://woodybg.github.io/firefox-addons/abv-checker-1.1.5.xpi",
           "update_hash": "sha256:7a83a3b786043f785855cab3b832c624f83c962d005c52e8531f4e9858fdc728"
+        },
+        {
+          "version": "1.1.6",
+          "update_link": "https://woodybg.github.io/firefox-addons/abv-checker-1.1.6.xpi",
+          "update_hash": "sha256:76f8baa3ed21beb7a8a8263aba1d0b2ee13eecb7e30617cf5f8f816ac30f05a9"
         }
       ]
     }
