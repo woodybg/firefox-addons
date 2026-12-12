@@ -65,8 +65,16 @@
       <details class="more">
         <summary>Learn more</summary>
         <p>Your password is sent once, directly to ABV (passport.abv.bg), and is never saved. ABV gives back a sign-in key that stays on this computer only, like ABV's own phone app. Removing an account deletes that key.</p>
-        <p>Clicking an email opens abv.bg. If abv.bg is already signed in to that account, it opens straight away. If not, ABV's sign-in page opens with your address filled in, so Firefox can fill in the password it saved. Tick <b>Remember me</b> on abv.bg once to almost never see that page. The add-on never sees or fills in your password.</p>
+        <p>Clicking an email opens your ABV mailbox (nm.abv.bg). If abv.bg is already signed in to that account, it opens straight away. If not, ABV's sign-in page opens with your address filled in, so Firefox can fill in the password it saved. Tick <b>Remember me</b> on abv.bg once to almost never see that page. The add-on never sees or fills in your password.</p>
       </details>
+
+      <h2>Troubleshooting</h2>
+      <div class="row" id="diag-row"><div class="lbl"><span>Copy diagnostic info</span>
+          <p class="help">Field names and types only. No email content, addresses or keys.</p></div>
+        <span class="ctl"><select id="diag-account" aria-label="Account" hidden></select>
+        <button type="button" id="diag-copy">Copy</button></span></div>
+      <p id="diag-msg" class="msg note" role="status"></p>
+      <textarea id="diag-text" class="diag" readonly hidden aria-label="Diagnostic info"></textarea>
 
     </section>
 

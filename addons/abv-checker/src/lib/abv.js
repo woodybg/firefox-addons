@@ -16,7 +16,9 @@ const Abv = {};
 Abv.TOKEN_URL = "https://passport.abv.bg/sc/oauth/token";
 Abv.CAPTCHA_URL = "https://passport.abv.bg/app/profiles/nativeclient/captcha";
 Abv.API = "https://apis.abv.bg/mobile/sc/";
-Abv.INBOX_URL = "https://home.abv.bg/";
+/* ABV's webmail (the mailbox itself). home.abv.bg is ABV's portal page and
+   is only used for signing in. */
+Abv.INBOX_URL = "https://nm.abv.bg/";
 Abv.CLIENT = Object.freeze({ client_id: "abv-mobile-apps", os: "1", app_id: "59831030" });
 
 /* Paths on apis.abv.bg/mobile/sc/. Only these are ever called. They all
@@ -164,13 +166,41 @@ Abv.refresh = async function (refreshToken) {
    its apps are known to use, with a few common alternatives. Nothing is
    trusted: ids must look like ids, text is cleaned, numbers are clamped. */
 
+/* Field lookup: exact name first, then the same name in any letter case or
+   with _ or - left out ("msg_id", "MsgId" and "msgid" all match "msgId"). */
+const squash = (k) => String(k).toLowerCase().replace(/[_-]/g, "");
 const pick = (o, names) => {
   if (!o || typeof o !== "object") return undefined;
   for (const n of names) if (o[n] !== undefined && o[n] !== null && o[n] !== "") return o[n];
+  const keys = Object.keys(o);
+  if (keys.length > 200) return undefined;
+  const byName = new Map();
+  for (const k of keys) if (!byName.has(squash(k))) byName.set(squash(k), k);
+  for (const n of names) {
+    const k = byName.get(squash(n));
+    if (k !== undefined && o[k] !== undefined && o[k] !== null && o[k] !== "") return o[k];
+  }
   return undefined;
 };
+const has = (o, names) => pick(o, names) !== undefined;
 
-const truthy = (v) => v === true || v === 1 || v === "1" || v === "true" || v === "yes";
+const truthy = (v) => v === true || v === 1 || v === "1" || v === "true" || v === "yes" || v === "y";
+const falsy = (v) => v === false || v === 0 || v === "0" || v === "false" || v === "no" || v === "n";
+
+/* Names ABV's apps (and mail services like it) use for these fields. */
+Abv.F = Object.freeze({
+  id: ["id", "msgid", "msgId", "mid", "messageId", "message_id", "uid", "mailId"],
+  from: ["from", "sender", "fromAddress", "from_address", "fromEmail", "from_email", "senderEmail", "sender_email", "fromName", "from_name", "senderName", "sender_name"],
+  subject: ["subject", "subj", "title", "topic"],
+  snippet: ["preview", "snippet", "shortText", "short_text", "excerpt", "bodyPreview", "body_preview", "summary", "abstract", "intro", "previewText", "preview_text", "textPreview"],
+  time: ["date", "receivedDate", "received_date", "received", "sentDate", "sent_date", "time", "timestamp", "ts", "created", "createdAt", "created_at", "datetime", "dateTime", "receivedAt", "sentAt", "unixtime", "msgdate", "dt"],
+  isNew: ["new", "isNew", "is_new", "unread", "isUnread", "is_unread", "unseen", "isUnseen", "notRead"],
+  seen: ["seen", "read", "isRead", "is_read", "isSeen", "is_seen", "readed", "opened"],
+  flags: ["flags", "status", "state", "msgStatus", "msg_status", "statusId", "status_id"],
+  starred: ["flagged", "flag", "isFlagged", "is_flagged", "starred", "isStarred", "important", "isImportant", "marked"],
+  fid: ["fid", "folderId", "folder_id", "folder"],
+  attach: ["hasAttachments", "has_attachments", "hasAttachment", "has_attachment", "attachments", "attach", "attached", "withAttachments"]
+});
 
 Abv.text = function (v, max) {
   return MC.cleanText(MC.decodeHtmlText(typeof v === "string" ? v : typeof v === "number" ? String(v) : ""), max || 200);
@@ -211,31 +241,84 @@ Abv.parseTime = function (v) {
   return 0;
 };
 
-/* Find the list of messages in an answer, wherever ABV put it. */
+/* Find the list of messages in an answer, wherever ABV put it: an array of
+   objects that have an id and look like emails (a sender, a subject or a
+   date). An object keyed by message id is accepted too. */
+Abv.looksLikeMessage = function (x) {
+  return !!x && typeof x === "object" && !Array.isArray(x) && has(x, Abv.F.id) &&
+    (has(x, Abv.F.subject) || has(x, Abv.F.from) || (has(x, Abv.F.time) && (has(x, Abv.F.isNew) || has(x, Abv.F.seen) || has(x, Abv.F.flags))));
+};
+
 Abv.findMessageArray = function (json) {
-  const looksLikeMsgs = (a) => Array.isArray(a) && a.length > 0 && a.slice(0, 3).every((x) => x && typeof x === "object" &&
-    ("subject" in x || "from" in x || "sender" in x) && (pick(x, ["id", "msgid", "msgId", "mid", "messageId"]) !== undefined));
+  const asList = (v) => {
+    if (Array.isArray(v)) return v.length && v.slice(0, 3).every(Abv.looksLikeMessage) ? v : null;
+    if (v && typeof v === "object") {
+      const vals = Object.values(v);
+      if (vals.length && vals.length <= 1000 && vals.slice(0, 3).every(Abv.looksLikeMessage)) return vals;
+    }
+    return null;
+  };
   const queue = [{ v: json, d: 0 }];
   let seen = 0;
-  while (queue.length && seen < 400) {
+  while (queue.length && seen < 600) {
     const { v, d } = queue.shift();
     seen++;
-    if (looksLikeMsgs(v)) return v;
-    if (!v || typeof v !== "object" || d >= 4) continue;
-    const kids = Array.isArray(v) ? v.slice(0, 5) : Object.values(v).slice(0, 60);
+    const hit = asList(v);
+    if (hit) return hit;
+    if (!v || typeof v !== "object" || d >= 5) continue;
+    const kids = Array.isArray(v) ? v.slice(0, 5) : Object.values(v).slice(0, 80);
     for (const k of kids) if (k && typeof k === "object") queue.push({ v: k, d: d + 1 });
   }
   return [];
 };
 
+/* An empty list that ABV clearly sent as a list (for example result.messages: []). */
+Abv.hasEmptyList = function (json) {
+  const r = json && json.result && typeof json.result === "object" ? json.result : json;
+  if (!r || typeof r !== "object") return false;
+  const v = pick(r, ["messages", "msgs", "items", "list", "mails", "emails", "data"]);
+  return Array.isArray(v) && v.length === 0;
+};
+
+/* Unread or not, or null when ABV did not say in a way we know. */
+Abv.unreadOf = function (raw) {
+  const isNew = pick(raw, Abv.F.isNew);
+  if (isNew !== undefined) { if (truthy(isNew)) return true; if (falsy(isNew)) return false; }
+  const seen = pick(raw, Abv.F.seen);
+  if (seen !== undefined) { if (truthy(seen)) return false; if (falsy(seen)) return true; }
+  const f = pick(raw, Abv.F.flags);
+  const words = Array.isArray(f) ? f.map((x) => String(x).toLowerCase()) :
+    typeof f === "string" && /[a-z]/i.test(f) ? f.toLowerCase().split(/[\s,;|]+/) : null;
+  if (words) {
+    if (words.some((w) => /^\\?(new|unread|unseen|recent)$/.test(w))) return true;
+    if (words.some((w) => /^\\?(seen|read)$/.test(w))) return false;
+    return words.length ? true : null; /* a flag list without "seen" */
+  }
+  if (f && typeof f === "object") {
+    const inner = Abv.unreadOf(f);
+    if (inner !== null) return inner;
+  }
+  return null;
+};
+
+Abv.hasAttachment = function (raw) {
+  const v = pick(raw, Abv.F.attach);
+  if (Array.isArray(v)) return v.length > 0;
+  if (typeof v === "number") return v > 0;
+  return truthy(v);
+};
+
 Abv.normalizeMessage = function (raw, fid) {
-  const id = Abv.cleanId(pick(raw, ["id", "msgid", "msgId", "mid", "messageId"]));
+  const id = Abv.cleanId(pick(raw, Abv.F.id));
   if (!id) return null;
-  const from = Abv.parseAddress(pick(raw, ["from", "sender", "fromAddress"]) ||
-    (raw.fromName || raw.fromEmail ? { name: raw.fromName, email: raw.fromEmail } : ""));
-  const seen = pick(raw, ["seen", "read", "isRead"]);
-  const isNew = pick(raw, ["new", "isNew", "unread", "isUnread", "unseen"]);
-  const unread = isNew !== undefined ? truthy(isNew) : seen !== undefined ? !truthy(seen) : false;
+  let fromRaw = pick(raw, ["from", "sender", "fromAddress", "from_address"]);
+  if (fromRaw === undefined || (typeof fromRaw === "object" && !Array.isArray(fromRaw) && !has(fromRaw, ["email", "address", "mail", "addr", "name"]))) {
+    const name = pick(raw, ["fromName", "from_name", "senderName", "sender_name", "fromPersonal"]);
+    const email = pick(raw, ["fromEmail", "from_email", "senderEmail", "sender_email", "fromAddr", "from_addr"]);
+    fromRaw = name || email ? { name: name || "", email: email || "" } : fromRaw;
+  }
+  const from = Abv.parseAddress(fromRaw || "");
+  const unread = Abv.unreadOf(raw);
   const msgFid = Abv.cleanId(pick(raw, ["fid", "folderId", "folder_id"])) || fid || "";
   return {
     id,
@@ -243,12 +326,26 @@ Abv.normalizeMessage = function (raw, fid) {
     fid: msgFid,
     from: from.name || from.email || "(unknown sender)",
     fromEmail: from.email,
-    subject: Abv.text(pick(raw, ["subject", "title"]), 300) || "(no subject)",
-    snippet: Abv.text(pick(raw, ["preview", "snippet", "shortText", "short_text", "excerpt", "bodyPreview"]), 240),
-    time: Abv.parseTime(pick(raw, ["date", "receivedDate", "received", "sentDate", "time", "timestamp", "created"])),
-    unread,
-    starred: truthy(pick(raw, ["flagged", "flag", "isFlagged", "starred", "important"]))
+    subject: Abv.text(pick(raw, Abv.F.subject), 300) || "(no subject)",
+    snippet: Abv.text(pick(raw, Abv.F.snippet), 240),
+    time: Abv.parseTime(pick(raw, Abv.F.time)),
+    unread: unread === true,
+    unreadKnown: unread !== null,
+    attachment: Abv.hasAttachment(raw),
+    starred: truthy(pick(raw, Abv.F.starred))
   };
+};
+
+/* The unread emails of a list. When ABV's rows do not say which are unread,
+   the newest ones are shown, as many as ABV counts unread in that folder
+   (ABV lists newest first, like its website), and guessed is set. */
+Abv.unreadOnly = function (messages, unreadCount, limit) {
+  if (messages.some((m) => m.unreadKnown)) {
+    return { messages: messages.filter((m) => m.unread).slice(0, limit), guessed: false };
+  }
+  const sorted = messages.slice().sort((a, b) => (b.time || 0) - (a.time || 0));
+  const n = Math.max(0, Math.min(unreadCount || 0, limit));
+  return { messages: sorted.slice(0, n).map((m) => Object.assign(m, { unread: true })), guessed: true };
 };
 
 Abv.normalizeFolder = function (f) {
@@ -290,21 +387,32 @@ Abv.folders = async function (accessToken) {
 };
 
 /* Newest messages of one folder. Tries the list call first, then the
-   start-up call ABV's app makes, asking it for messages only. */
+   start-up call ABV's app makes, asking it for messages only (in both ways
+   ABV's apps are seen to send it). Returns { messages } (maybe empty), or
+   { messages: null, problem } when no call gave a list we can read. */
+Abv.LIST_TRIES = (fid, limit) => [
+  ["list", { fid, limit: String(limit), offset: "0", filter: "" }],
+  ["bootstrap", { fid, messages: "1", messages_filter: "", folders: "0", settings: "0", contacts: "0", quotas: "0", foreign_profiles: "0", autoreply: "0", pushnotifications: "0" }],
+  ["bootstrap", { fid, messages: "true", messages_filter: "", folders: "false", settings: "false", contacts: "false", quotas: "false", foreign_profiles: "false" }]
+];
+
 Abv.listMessages = async function (accessToken, fid, limit) {
-  const tries = [
-    ["list", { fid, limit: String(limit), offset: "0", filter: "" }],
-    ["bootstrap", { fid, messages: "1", messages_filter: "", folders: "0", settings: "0", contacts: "0", quotas: "0", foreign_profiles: "0", autoreply: "0", pushnotifications: "0" }]
-  ];
-  for (const [key, params] of tries) {
+  let empty = null;
+  let problem = "";
+  for (const [key, params] of Abv.LIST_TRIES(fid, limit)) {
     const r = await Abv.call(key, accessToken, params);
     if (r.expired) return { expired: true };
-    if (!Abv.ok(r)) continue;
+    if (!Abv.ok(r)) { problem = problem || "refused"; continue; }
     const arr = Abv.findMessageArray(r.json);
-    if (!arr.length && !(r.result && Array.isArray(r.result.messages))) continue;
-    return { messages: arr.slice(0, 200).map((m) => Abv.normalizeMessage(m, fid)).filter(Boolean) };
+    if (arr.length) {
+      const messages = arr.slice(0, 200).map((m) => Abv.normalizeMessage(m, fid)).filter(Boolean);
+      if (messages.length) return { messages };
+    }
+    if (Abv.hasEmptyList(r.json)) { empty = empty || []; continue; }
+    problem = "unknown-shape";
   }
-  return { messages: null };
+  if (empty) return { messages: empty };
+  return { messages: null, problem: problem || "unknown-shape" };
 };
 
 /* One email, to read inside the popup. markRead=true also marks it as read
@@ -312,18 +420,22 @@ Abv.listMessages = async function (accessToken, fid, limit) {
    popup cleans it with Sanitize and shows it in a sandboxed frame only. */
 Abv.MAX_BODY = 1024 * 1024;
 
+Abv.BODY_FIELDS = ["bodyhtml", "bodyHtml", "body_html", "html", "htmlBody", "html_body", "body", "bodytext", "bodyText", "body_text", "text", "textBody", "content"];
+
 Abv.findMessageObject = function (json) {
-  const isMsg = (o) => o && typeof o === "object" && !Array.isArray(o) &&
-    ("subject" in o || "bodyhtml" in o || "body" in o || "bodytext" in o) &&
-    pick(o, ["id", "msgid", "msgId", "mid", "messageId"]) !== undefined;
-  const queue = [{ v: json, d: 0 }];
-  let seen = 0;
-  while (queue.length && seen < 200) {
-    const { v, d } = queue.shift();
-    seen++;
-    if (isMsg(v)) return v;
-    if (!v || typeof v !== "object" || d >= 3 || Array.isArray(v)) continue;
-    for (const k of Object.values(v).slice(0, 40)) if (k && typeof k === "object") queue.push({ v: k, d: d + 1 });
+  const strict = (o) => (has(o, Abv.F.subject) || has(o, Abv.BODY_FIELDS)) && has(o, Abv.F.id);
+  const loose = (o) => has(o, Abv.BODY_FIELDS) && Object.keys(o).length > 1;
+  for (const test of [strict, loose]) {
+    const queue = [{ v: json, d: 0 }];
+    let seen = 0;
+    while (queue.length && seen < 200) {
+      const { v, d } = queue.shift();
+      seen++;
+      if (v && typeof v === "object" && !Array.isArray(v) && test(v)) return v;
+      if (!v || typeof v !== "object" || d >= 4) continue;
+      const kids = Array.isArray(v) ? v.slice(0, 3) : Object.values(v).slice(0, 40);
+      for (const k of kids) if (k && typeof k === "object") queue.push({ v: k, d: d + 1 });
+    }
   }
   return null;
 };
@@ -334,13 +446,14 @@ Abv.addressList = function (v) {
     .map((a) => (a.name && a.name !== a.email ? a.name : a.email)).join(", ").slice(0, 600);
 };
 
-Abv.normalizeDetail = function (raw, fid) {
+Abv.normalizeDetail = function (raw, fid, knownId) {
+  if (knownId && !Abv.cleanId(pick(raw, Abv.F.id))) raw = Object.assign({}, raw, { id: knownId });
   const base = Abv.normalizeMessage(raw, fid);
   if (!base) return null;
   const str = (names) => { const v = pick(raw, names); return typeof v === "string" ? v.slice(0, Abv.MAX_BODY) : ""; };
-  const html = str(["bodyhtml", "bodyHtml", "body_html", "html", "htmlBody"]) ||
+  const html = str(["bodyhtml", "bodyHtml", "body_html", "html", "htmlBody", "html_body", "contentHtml", "content_html"]) ||
     (/<[a-z][\s\S]*>/i.test(str(["body"])) ? str(["body"]) : "");
-  const text = html ? "" : str(["bodytext", "bodyText", "body_text", "text", "textBody", "plain", "body"]);
+  const text = html ? "" : str(["bodytext", "bodyText", "body_text", "text", "textBody", "text_body", "plain", "content", "body"]);
   const atts = pick(raw, ["attachments", "files", "parts"]);
   return Object.assign(base, {
     to: Abv.addressList(pick(raw, ["to", "recipients", "toAddress"])),
@@ -359,13 +472,15 @@ Abv.getMessage = async function (accessToken, fid, id, markRead) {
   if (r.expired) return { expired: true };
   if (!Abv.ok(r)) return { error: "ABV did not send this email." };
   const raw = Abv.findMessageObject(r.json);
-  const detail = raw && Abv.normalizeDetail(raw, fid);
+  const detail = raw && Abv.normalizeDetail(raw, fid, id);
   if (!detail) return { error: "ABV sent this email in a form the add-on does not know." };
   if (!detail.id || detail.id !== id) detail.id = id;
   return { message: detail };
 };
 
 /* ---------- checking one account ---------- */
+
+Abv.LIST_ERROR = "ABV sent the number of new emails, but not the emails in a form this add-on can read.";
 
 /* Returns the account's state for the popup. Token changes come back in newTokens. */
 Abv.check = async function (account, session, opts) {
@@ -403,18 +518,117 @@ Abv.check = async function (account, session, opts) {
     base.inboxFid = inbox && inbox.id ? inbox.id : "10";
     base.newTokens = newTokens;
 
-    /* The newest unread emails of the Inbox. A failure here still leaves the counts. */
+    /* The newest unread emails of the Inbox. A failure here still leaves the
+       counts, and says so in the popup instead of looking empty. */
+    const inboxUnread = inbox ? inbox.unread : base.unread;
     try {
       const l = await Abv.listMessages(access.accessToken, base.inboxFid, 50);
       if (l.expired) { access = null; continue; }
       if (Array.isArray(l.messages)) {
         base.can.list = true;
-        base.messages = l.messages.filter((m) => m.unread).slice(0, opts.perAccount);
+        const u = Abv.unreadOnly(l.messages, inboxUnread, opts.perAccount);
+        base.messages = u.messages;
+        base.unreadGuessed = u.guessed;
+        if (!base.messages.length && inboxUnread > 0) base.listError = Abv.LIST_ERROR;
+      } else {
+        base.listError = Abv.LIST_ERROR;
       }
-    } catch (e) { /* counts only */ }
+    } catch (e) {
+      base.listError = Abv.LIST_ERROR;
+    }
     base.accessToken = access.accessToken;
     base.expiresAt = access.expiresAt;
     return base;
   }
   return Object.assign(base, { error: "ABV sign-in expired. Sign in again in Settings.", needsSignIn: true });
+};
+
+/* ---------- diagnostic info (Settings > Accounts) ----------
+   Describes the SHAPE of ABV's answers so a wrong field name can be fixed
+   exactly: key names, value types and array lengths. No values are kept:
+   no subjects, addresses, text, ids or tokens. Key names that are not plain
+   words (an address or an id used as a key) are replaced by "<key>". */
+Abv.valueKind = function (v) {
+  if (v === null) return "null";
+  if (typeof v === "boolean") return "boolean";
+  if (typeof v === "number") {
+    if (v === 0 || v === 1) return "number 0/1";
+    if (v > 1e11 && v < 1e14) return "number (time in ms?)";
+    if (v > 1e8 && v < 1e11) return "number (time in s?)";
+    return "number";
+  }
+  if (typeof v === "string") {
+    const t = v.trim();
+    if (!t) return "string (empty)";
+    if (/^(0|1|true|false|yes|no|y|n)$/i.test(t)) return "string 0/1/true/false";
+    if (/^\d+$/.test(t)) return "string (digits)";
+    if (/^\d{4}-\d\d-\d\d/.test(t) || /^\d{1,2}[./]\d{1,2}[./]\d{2,4}/.test(t)) return "string (date)";
+    if (/<[a-z][\s\S]*>/i.test(t)) return "string (html)";
+    if (/@/.test(t)) return "string (has @)";
+    return "string";
+  }
+  return typeof v;
+};
+
+Abv.shape = function (v, depth) {
+  depth = depth || 0;
+  if (Array.isArray(v)) {
+    const out = { "[array]": v.length };
+    if (v.length && depth < 7) {
+      const items = v.slice(0, 3).map((x) => Abv.shape(x, depth + 1));
+      out["[first item]"] = items[0];
+      const more = items.slice(1).filter((x) => JSON.stringify(x) !== JSON.stringify(items[0]));
+      if (more.length) out["[other items differ]"] = more;
+    }
+    return out;
+  }
+  if (v && typeof v === "object") {
+    if (depth >= 7) return "object (deeper)";
+    const out = {};
+    let odd = 0;
+    for (const k of Object.keys(v).slice(0, 120)) {
+      if (/^[A-Za-z_][A-Za-z0-9_]{0,40}$/.test(k)) out[k] = Abv.shape(v[k], depth + 1);
+      else if (odd++ === 0) out["<key>"] = Abv.shape(v[k], depth + 1);
+    }
+    if (odd > 1) out["<key> count"] = odd;
+    return out;
+  }
+  return Abv.valueKind(v);
+};
+
+/* Runs the list calls and one email call (read=0, so nothing is marked as
+   read) and returns only their shapes. */
+Abv.diagnose = async function (accessToken) {
+  const report = { addon: "ABV Checker " + (MC.VERSION || ""), note: "Structure only: key names, value types, list lengths. No email content." };
+  const f = await Abv.call("folders", accessToken, { captcha_challenge: "" });
+  if (f.expired) return { expired: true };
+  report.folders = { http: f.status, shape: Abv.shape(f.json) };
+  const fl = Array.isArray(f.result && f.result.folders) ? f.result.folders.map(Abv.normalizeFolder) : [];
+  fl.forEach((x) => { x.role = Abv.roleOf(x); });
+  const inbox = fl.find((x) => x.role === "inbox");
+  const fid = inbox && inbox.id ? inbox.id : "10";
+  report.inboxFound = !!inbox;
+  report.calls = [];
+  let firstId = "";
+  for (const [key, params] of Abv.LIST_TRIES(fid, 20)) {
+    const r = await Abv.call(key, accessToken, params);
+    if (r.expired) return { expired: true };
+    const arr = Abv.findMessageArray(r.json);
+    const rows = arr.map((m) => Abv.normalizeMessage(m, fid)).filter(Boolean);
+    if (!firstId && rows.length) firstId = rows[0].id;
+    report.calls.push({
+      call: Abv.PATHS[key],
+      sent: Object.keys(params).filter((k) => k !== "fid").map((k) => k + "=" + params[k]).join("&"),
+      http: r.status,
+      accepted: Abv.ok(r),
+      rowsFound: rows.length,
+      unreadFlagFound: rows.some((m) => m.unreadKnown),
+      shape: Abv.shape(r.json)
+    });
+  }
+  if (firstId) {
+    const m = await Abv.call("message", accessToken, { msgid: firstId, fid, bodyhtml: "1", read: "0", typeid: "60" });
+    if (!m.expired) report.message = { http: m.status, accepted: Abv.ok(m), understood: !!Abv.findMessageObject(m.json), shape: Abv.shape(m.json) };
+  }
+  return { report };
 };

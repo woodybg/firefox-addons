@@ -254,19 +254,23 @@ async function remind() {
   if (!dnd) Sound.play(opts);
 }
 
-/* ---------- opening ABV signed in ----------
+/* ---------- opening the ABV mailbox signed in ----------
    ABV does not let an add-on sign in to its website for you (its own add-on
    cannot either). What works: ABV's website keeps you signed in ("Remember
    me"), and Firefox can keep your password. So:
-   - if ABV's site is signed in to this account, open it straight away;
+   - if ABV's site is signed in to this account, open the mailbox
+     (nm.abv.bg) straight away, or bring an open mailbox tab forward;
    - if it is signed in to another ABV account, sign that one out and show the
      sign-in page with this address already typed in, so Firefox's saved
      password fills in and you only press Enter (or nothing at all);
    - if nobody is signed in, the same sign-in page with the address typed in.
-   Only one cookie is ever read (ABV's own sign-in marker, to learn which
-   address is signed in); nothing is changed in it. */
+   After signing in, ABV sends you to its portal page (home.abv.bg); the tab
+   this add-on opened is then moved on to the mailbox. Only one cookie is ever
+   read (ABV's own sign-in marker, to learn which address is signed in);
+   nothing is changed in it. */
 
 Abv.HOME_URL = "https://home.abv.bg/";
+Abv.MAIL_URL = Abv.INBOX_URL;
 Abv.LOGOUT_URL = "https://id.abv.bg/logout";
 
 async function signedInAs() {
@@ -284,31 +288,81 @@ async function signedInAs() {
   }
 }
 
-async function openAccount(email, background) {
-  const who = await signedInAs();
-  let url = Abv.HOME_URL;
-  if (email && who !== email) {
-    await browser.storage.local.set({ abvLoginHint: { email, exp: Date.now() + 2 * 60 * 1000 } });
-    /* Another account is signed in: sign it out first. Nobody signed in (or
-       ABV's marker not found): home.abv.bg shows the sign-in page if needed. */
-    if (who) url = Abv.LOGOUT_URL;
-  }
-  return openTab(url, background);
+/* Tabs this add-on sent to sign in, to be moved on to the mailbox once ABV
+   shows its portal page signed in. Kept in memory for 10 minutes. */
+const toMailbox = new Map();
+const TO_MAILBOX_MS = 10 * 60 * 1000;
+
+function isMailboxUrl(u) {
+  return typeof u === "string" && /^https:\/\/nm\.abv\.bg\//.test(u);
 }
 
-async function openTab(url, background) {
+function isPortalUrl(u) {
+  return typeof u === "string" && /^https:\/\/(www\.)?(home\.)?abv\.bg\/?(\?[^#]*)?(#.*)?$/.test(u);
+}
+
+async function maybeMoveToMailbox(tabId, url) {
+  const want = toMailbox.get(tabId);
+  if (!want) return;
+  if (Date.now() > want.until || isMailboxUrl(url)) { toMailbox.delete(tabId); return; }
+  if (!isPortalUrl(url)) return;
+  /* Only once ABV says someone (the right account) is signed in, so ABV's
+     sign-in page on home.abv.bg is left alone; and only once per tab. */
+  const who = await signedInAs();
+  if (!who || (want.email && who !== want.email)) return;
+  toMailbox.delete(tabId);
+  try { await browser.tabs.update(tabId, { url: Abv.MAIL_URL }); } catch (e) { /* tab gone */ }
+}
+
+if (browser.tabs.onUpdated) {
+  browser.tabs.onUpdated.addListener((tabId, info, tab) => {
+    if (!toMailbox.size || info.status !== "complete") return;
+    maybeMoveToMailbox(tabId, (tab && tab.url) || "");
+  });
+}
+if (browser.tabs.onRemoved) browser.tabs.onRemoved.addListener((tabId) => toMailbox.delete(tabId));
+
+async function openAccount(email, background) {
+  const who = await signedInAs();
+  if (who && (!email || who === email)) return openMailbox(background, null);
+  if (email) await browser.storage.local.set({ abvLoginHint: { email, exp: Date.now() + 2 * 60 * 1000 } });
+  /* Another account is signed in: sign it out first, then ABV's sign-in page
+     comes up. Nobody signed in (or ABV's marker not found): go to the mailbox;
+     ABV shows its sign-in page first if it needs to. */
+  if (who) {
+    const tab = await openTab(Abv.LOGOUT_URL, background, false);
+    if (tab) toMailbox.set(tab.id, { email, until: Date.now() + TO_MAILBOX_MS });
+    return true;
+  }
+  return openMailbox(background, email);
+}
+
+/* An open mailbox tab is brought forward (never reloaded); else an open
+   ABV portal or sign-in tab is moved to the mailbox; else a new tab. */
+async function openMailbox(background, signingIn) {
+  const tab = await openTab(Abv.MAIL_URL, background, true);
+  if (tab && signingIn !== null) toMailbox.set(tab.id, { email: signingIn || "", until: Date.now() + TO_MAILBOX_MS });
+  return true;
+}
+
+async function openTab(url, background, reuseMailbox) {
   let tabs = [];
   try { tabs = await browser.tabs.query({ url: ["https://home.abv.bg/*", "https://nm.abv.bg/*", "https://id.abv.bg/*"] }); } catch (e) { tabs = []; }
-  if (tabs.length) {
-    const tab = tabs.find((t) => t.active) || tabs[0];
-    /* An open ABV tab of the right account is only brought forward, never reloaded. */
-    const props = url === Abv.HOME_URL ? { active: !background } : { url, active: !background };
-    await browser.tabs.update(tab.id, props);
-    if (!background && browser.windows) await browser.windows.update(tab.windowId, { focused: true });
+  const pickTab = (list) => list.find((t) => t.active) || list[0];
+  const mailTab = reuseMailbox ? pickTab(tabs.filter((t) => isMailboxUrl(t.url))) : null;
+  let tab;
+  if (mailTab) {
+    tab = await browser.tabs.update(mailTab.id, { active: !background });
+  } else if (tabs.length) {
+    const other = pickTab(tabs.filter((t) => !isMailboxUrl(t.url))) || pickTab(tabs);
+    tab = await browser.tabs.update(other.id, { url, active: !background });
   } else {
-    await browser.tabs.create({ url, active: !background });
+    tab = await browser.tabs.create({ url, active: !background });
   }
-  return true;
+  if (tab && !background && browser.windows) {
+    try { await browser.windows.update(tab.windowId, { focused: true }); } catch (e) { /* no window API */ }
+  }
+  return tab || null;
 }
 
 async function firstAccountWithMail() {
@@ -454,6 +508,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     case "abvCaptcha": return Abv.captchaImage();
     case "abvSignIn": return abvSignIn(msg);
     case "abvRemove": return abvRemove(MC.cleanEmail(msg.email));
+    case "abvDiagnose": return abvDiagnose(MC.cleanEmail(msg.email));
     case "read": return readMessage(str(msg.accountId, 300), Abv.cleanId(msg.fid), Abv.cleanId(msg.id), msg.markRead === true);
     case "markRead": return markRead(str(msg.accountId, 300), Abv.cleanId(msg.fid), Abv.cleanId(msg.id));
     case "folder": return folderView(str(msg.accountId, 300), Abv.cleanId(msg.fid));
@@ -521,6 +576,20 @@ async function abvRemove(email) {
 /* ---------- one email at a time: reading, mark as read, other folders ----------
    These use the account's short-lived key from memory, getting a new one
    from the stored sign-in key when it has run out. */
+
+/* Settings > Accounts > Copy diagnostic info: the shape of ABV's answers only. */
+async function abvDiagnose(email) {
+  const stored = (await getAbvAccounts()).find((a) => a.email === email);
+  if (!stored) return { ok: false, error: "Account not found." };
+  let res;
+  try {
+    res = await withAccess(stored, (token) => Abv.diagnose(token));
+  } catch (e) {
+    res = { error: "Could not reach ABV." };
+  }
+  if (!res || res.error || !res.report) return { ok: false, error: (res && res.error) || "Could not reach ABV." };
+  return { ok: true, text: JSON.stringify(res.report, null, 2) };
+}
 
 async function findAccount(accountId) {
   const state = await getState();
@@ -597,12 +666,13 @@ async function markRead(accountId, fid, id) {
   if (!res || res.error) return { ok: false, error: (res && res.error) || "That did not work." };
   const fresh = await checkAll();
   const again = fresh.accounts.find((a) => a.id === accountId);
-  if (again && again.can && again.can.list && fid === again.inboxFid && (again.messages || []).some((m) => m.id === id)) {
+  /* When ABV's list does not say which emails are unread, it cannot be checked. */
+  if (again && again.can && again.can.list && !again.unreadGuessed && fid === again.inboxFid && (again.messages || []).some((m) => m.id === id)) {
     return { ok: false, error: "ABV did not mark it as read. Open it on abv.bg instead." };
   }
   if (again && fid !== again.inboxFid) {
     const view = await folderView(accountId, fid);
-    if (view.ok && view.account.messages.some((m) => m.id === id)) return { ok: false, error: "ABV did not mark it as read. Open it on abv.bg instead." };
+    if (view.ok && !view.account.unreadGuessed && view.account.messages.some((m) => m.id === id)) return { ok: false, error: "ABV did not mark it as read. Open it on abv.bg instead." };
   }
   return { ok: true };
 }
@@ -621,9 +691,12 @@ async function folderView(accountId, fid) {
   }
   if (!res || res.error || !Array.isArray(res.messages)) return { ok: false, error: (res && res.error) || "ABV did not list this folder." };
   const folder = (acc.folders || []).find((f) => f.id === fid);
+  const u = Abv.unreadOnly(res.messages, folder ? folder.unread : 0, Math.max(opts.perAccount, 20));
   const view = Object.assign({}, acc, {
-    messages: res.messages.filter((m) => m.unread).slice(0, Math.max(opts.perAccount, 20)),
-    unread: folder ? folder.unread : res.messages.filter((m) => m.unread).length,
+    messages: u.messages,
+    unread: folder ? folder.unread : u.messages.length,
+    unreadGuessed: u.guessed,
+    listError: !u.messages.length && folder && folder.unread > 0 ? Abv.LIST_ERROR : "",
     fid
   });
   await hideSnoozed([view]);

@@ -66,8 +66,10 @@
     commands: { onCommand: ev() },
     tabs: {
       query: async () => window.__tabs || [],
-      create: async (o) => { log.tabsCreated.push(o); return { id: 99 }; },
-      update: async (id, o) => { log.tabsUpdated.push([id, o]); return {}; }
+      create: async (o) => { log.tabsCreated.push(o); return { id: 99, windowId: 1, url: o.url }; },
+      update: async (id, o) => { log.tabsUpdated.push([id, o]); return { id, windowId: 1, url: o.url }; },
+      onUpdated: { addListener: (f) => { window.__tabUpdated = f; } },
+      onRemoved: { addListener: () => {} }
     },
     windows: { update: async () => ({}), get: async () => ({ focused: true }) },
     identity: {

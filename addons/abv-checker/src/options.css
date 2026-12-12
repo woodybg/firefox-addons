@@ -149,3 +149,5 @@ code { font: 12px ui-monospace, Menlo, monospace; background: var(--side); paddi
   .side button { width: auto; }
   main { margin-left: 0; padding: 20px; }
 }
+
+textarea.diag { display: block; width: 100%; box-sizing: border-box; height: 180px; margin-top: 8px; font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
