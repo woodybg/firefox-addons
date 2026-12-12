@@ -26,12 +26,12 @@ jobs:
     env:
       WEB_EXT_VERSION: "10.10.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: main
           fetch-depth: 0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -63,6 +63,10 @@ jobs:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
+          # Pasted secrets often carry a stray space or line break; AMO keys never contain whitespace.
+          WEB_EXT_API_KEY="$(printf '%s' "$WEB_EXT_API_KEY" | tr -d '[:space:]')"
+          WEB_EXT_API_SECRET="$(printf '%s' "$WEB_EXT_API_SECRET" | tr -d '[:space:]')"
+          export WEB_EXT_API_KEY WEB_EXT_API_SECRET
           if [ -z "$WEB_EXT_API_KEY" ] || [ -z "$WEB_EXT_API_SECRET" ]; then
             echo "::error::The repository secrets AMO_JWT_ISSUER and AMO_JWT_SECRET are missing. Add them in Settings > Secrets and variables > Actions, then run this workflow again."
             exit 1
@@ -79,7 +83,7 @@ jobs:
                 --artifacts-dir "$out" \
                 --approval-timeout 1800000 \
                 --timeout 1800000; then
-              echo "::error::Mozilla did not sign $key. Read the lines above. If it says the version already exists, bump the version in manifest.json and lib/util.js. If it timed out, run the workflow again later."
+              echo "::error::Mozilla did not sign $key. Read the lines above. \"Unauthorized\" means the AMO_JWT_ISSUER / AMO_JWT_SECRET secrets are wrong or swapped: generate new ones and save them again. If it says the version already exists, bump the version in manifest.json and lib/util.js. If it timed out, run the workflow again later."
               exit 1
             fi
             xpi="$(find "$out" -maxdepth 1 -name '*.xpi' | head -n 1)"
