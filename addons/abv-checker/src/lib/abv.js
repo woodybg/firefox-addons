@@ -20,8 +20,18 @@ Abv.API = "https://apis.abv.bg/mobile/sc/";
    is only used for signing in. */
 Abv.INBOX_URL = "https://nm.abv.bg/Mail.html";
 
-/* ABV's webmail runs on numbered servers too (nm80.abv.bg and so on). */
-Abv.isMailHost = (h) => typeof h === "string" && /^nm\d{0,3}\.abv\.bg$/.test(h);
+/* ABV's webmail runs on numbered servers (nm80.abv.bg and so on); each
+   account lives on one of them. The bare nm.abv.bg does not open a mailbox
+   (it only loads forever), so it is never used. */
+Abv.isMailHost = (h) => typeof h === "string" && /^nm\d{1,3}\.abv\.bg$/.test(h);
+
+/* "nm80", "nm80.abv.bg" or "https://nm80.abv.bg/Mail.html" to "nm80.abv.bg". */
+Abv.cleanMailHost = function (v) {
+  let s = typeof v === "string" ? v.trim().toLowerCase() : "";
+  s = s.replace(/^https?:\/\//, "").replace(/[/?#].*$/, "");
+  if (/^nm\d{1,3}$/.test(s)) s += ".abv.bg";
+  return Abv.isMailHost(s) ? s : "";
+};
 
 /* Addresses inside ABV's webmail, as its own pages build them (read from the
    webmail's code, Dec 2026): a folder is "#inbox:fid/<folder>", one email is
@@ -29,7 +39,8 @@ Abv.isMailHost = (h) => typeof h === "string" && /^nm\d{0,3}\.abv\.bg$/.test(h);
    "/email/dl?mid=..&fid=..&aid=..&an=<file name>" with the browser's own ABV
    session. No token is ever put in these. */
 Abv.mailUrl = function (host, fid, mid) {
-  const base = "https://" + (Abv.isMailHost(host) ? host : "nm.abv.bg") + "/Mail.html";
+  if (!Abv.isMailHost(host)) return "";
+  const base = "https://" + host + "/Mail.html";
   const f = Abv.cleanId(fid);
   const m = Abv.cleanId(mid);
   if (f && m && /^\d+$/.test(f) && /^\d+$/.test(m)) return base + "#message:fid/" + f + ":mid/" + m;
@@ -39,9 +50,9 @@ Abv.mailUrl = function (host, fid, mid) {
 
 Abv.attachmentUrl = function (host, fid, mid, aid, name) {
   const f = Abv.cleanId(fid), m = Abv.cleanId(mid), a = Abv.cleanId(aid);
-  if (!f || !m || !a) return "";
+  if (!f || !m || !a || !Abv.isMailHost(host)) return "";
   const q = new URLSearchParams({ mid: m, fid: f, aid: a, an: String(name || "attachment").slice(0, 200) });
-  return "https://" + (Abv.isMailHost(host) ? host : "nm.abv.bg") + "/email/dl?" + q.toString();
+  return "https://" + host + "/email/dl?" + q.toString();
 };
 Abv.CLIENT = Object.freeze({ client_id: "abv-mobile-apps", os: "1", app_id: "59831030" });
 

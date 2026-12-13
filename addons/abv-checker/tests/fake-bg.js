@@ -42,6 +42,8 @@
       case "dndState": return { active: false, until: 0 };
       case "ack": return true;
       case "openAccount": window.__opened = msg; return true;
+      case "abvMailHosts": return { "maria@abv.bg": "nm80.abv.bg" };
+      case "abvSetMailHost": return { ok: true, host: msg.host };
       case "abvDiagnose": return { ok: true, text: JSON.stringify({ note: "Structure only", calls: [{ call: "messages/get/list", rowsFound: 0, shape: { result: { messages: { "[array]": 3 } } } }] }, null, 2) };
       case "read": {
         const acc = accOf(msg.accountId);
