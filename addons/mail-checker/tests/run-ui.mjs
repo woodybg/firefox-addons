@@ -282,6 +282,82 @@ for (const dark of [false, true]) {
   await cp.close();
 }
 
+// Unsubscribe: quiet link after the sender, like Gmail web
+{
+  const up = await popupPage();
+  const unsubs = () => up.evaluate(() => window.__unsubs || []);
+  await up.click(".row >> nth=0", { position: { x: 120, y: 40 } });
+  await up.waitForSelector("iframe.mail-frame");
+  await settle(up, 300);
+  const link = up.locator(".read-head .read-from button.read-unsub");
+  check(await link.count() === 1 && (await link.textContent()) === "Unsubscribe", "Unsubscribe link shown after the sender when the email offers one");
+  check(await link.evaluate((b) => getComputedStyle(b).textDecorationLine) === "underline", "Unsubscribe is a quiet underlined link, not a button");
+  await up.screenshot({ path: out + "/unsub-link-light.png" });
+  await link.click();
+  await settle(up, 200);
+  check(await up.isVisible("#menu .confirm"), "click asks first");
+  check((await up.textContent(".confirm-title")) === "Unsubscribe from Georgi Ivanov?", "question names the sender");
+  check((await up.textContent(".confirm-note")).includes("leave@trail.example"), "Google sign-in account: says it sends an unsubscribe email to the list address");
+  check((await up.getAttribute("#menu", "role")) === "dialog", "confirm is a dialog for screen readers");
+  check(await up.evaluate(() => document.activeElement && document.activeElement.textContent === "Unsubscribe"), "Unsubscribe button has focus");
+  await up.screenshot({ path: out + "/unsub-confirm-light.png" });
+  await up.keyboard.press("e");
+  await settle(up, 150);
+  check(!(await up.evaluate(() => (window.__actions || []).length)), "mail shortcuts do nothing while the question is open");
+  await up.keyboard.press("Escape");
+  await settle(up, 150);
+  check(await up.isHidden("#menu") && await up.isVisible("#pane-read"), "Esc closes the question and keeps the email open");
+  check(await up.evaluate(() => document.activeElement && document.activeElement.classList.contains("read-unsub")), "focus goes back to the link");
+  await link.click();
+  await up.click(".confirm button:has-text('Cancel')");
+  await settle(up, 150);
+  check(await up.isHidden("#menu") && (await unsubs()).length === 0, "Cancel does nothing");
+  await link.click();
+  await settle(up, 150);
+  await up.keyboard.press("Enter");
+  await settle(up, 250);
+  let u = await unsubs();
+  check(u.length === 1 && u[0].how === "mail" && u[0].target.mailto.to === "leave@trail.example", "Enter confirms; email way chosen for a Google sign-in account");
+  check((await up.textContent("#toast-text")) === "Unsubscribe request sent" && (await up.textContent("#toast-undo")) === "Report spam", "toast says sent and offers Report spam");
+  await up.screenshot({ path: out + "/unsub-toast-light.png" });
+  await up.click("#toast-undo");
+  await settle(up, 250);
+  const acts = await up.evaluate(() => window.__actions || []);
+  check(acts.length === 1 && acts[0].action === "spam" && acts[0].ids[0] === "19a0000000000001", "Report spam in the toast reports that email");
+  await up.close();
+
+  const up2 = await popupPage();
+  await up2.click(".row >> nth=0", { position: { x: 120, y: 40 } });
+  await up2.waitForSelector("iframe.mail-frame");
+  await up2.click(".thread-item >> nth=0");
+  await settle(up2, 200);
+  check(await up2.locator(".read-unsub").count() === 0, "no Unsubscribe link on an email that has none");
+  await up2.keyboard.press("Escape");
+  await settle(up2, 200);
+  await up2.keyboard.press("2");
+  await settle(up2, 300);
+  await up2.click(".row >> nth=0", { position: { x: 120, y: 40 } });
+  await up2.waitForSelector(".read-unsub");
+  await up2.click(".read-unsub");
+  await settle(up2, 150);
+  check((await up2.textContent(".confirm-note")).includes("link from this email"), "no-setup account: says it opens the link found in the email");
+  await up2.click(".confirm button:has-text('Unsubscribe')");
+  await settle(up2, 250);
+  u = await up2.evaluate(() => window.__unsubs || []);
+  check(u.length === 1 && u[0].how === "web" && u[0].target.https === "https://linear.example/unsubscribe?k=2", "body link (unwrapped from Gmail's redirect) opened as a web page");
+  check((await up2.textContent("#toast-text")) === "Opened the unsubscribe page in a new tab", "toast says the page opened");
+  await up2.close();
+
+  const ud = await popupPage({ dark: true });
+  await ud.click(".row >> nth=0", { position: { x: 120, y: 40 } });
+  await ud.waitForSelector(".read-unsub");
+  await settle(ud, 300);
+  await ud.click(".read-unsub");
+  await settle(ud, 200);
+  await ud.screenshot({ path: out + "/unsub-confirm-dark.png" });
+  await ud.close();
+}
+
 // settings page: sidebar with one category at a time
 async function settingsPage(dark, width) {
   const op = await browser.newPage({ viewport: { width: width || 1100, height: 820 }, colorScheme: dark ? "dark" : "light" });

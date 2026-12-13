@@ -3,7 +3,7 @@
 
 const MC = {};
 
-MC.VERSION = "2.2.7";
+MC.VERSION = "2.2.8";
 
 MC.DEFAULT_OPTIONS = Object.freeze({
   /* checking */
@@ -339,3 +339,90 @@ MC.dndActive = function (opts, until, now) {
   return false;
 };
 
+
+/* ---------- unsubscribe ---------- */
+
+/* A web page we may open in a tab for the user: https only, no user name or
+   password, no port, no local or numeric host, at most 2,000 characters. */
+MC.safeWebUrl = function (value) {
+  if (typeof value !== "string" || value.length > 2000) return "";
+  try {
+    const u = new URL(value.trim());
+    if (u.protocol !== "https:") return "";
+    if (u.username || u.password || u.port) return "";
+    const h = u.hostname.toLowerCase();
+    if (!h.includes(".") || h.endsWith(".") || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return "";
+    if (/^[\d.]+$/.test(h) || h.startsWith("[")) return "";
+    return u.href;
+  } catch (e) { return ""; }
+};
+
+/* "mailto:list@x.com?subject=unsubscribe" -> { to, subject, body }, or null.
+   Exactly one valid address; other fields (cc, bcc...) are ignored. */
+MC.parseMailto = function (value) {
+  if (typeof value !== "string" || value.length > 2000) return null;
+  let u;
+  try { u = new URL(value.trim()); } catch (e) { return null; }
+  if (u.protocol !== "mailto:") return null;
+  let to;
+  try { to = decodeURIComponent(u.pathname); } catch (e) { return null; }
+  if (/[,;]/.test(to)) return null;
+  to = MC.cleanEmail(to);
+  if (!to) return null;
+  return {
+    to,
+    subject: MC.cleanText(u.searchParams.get("subject") || "", 200),
+    body: MC.cleanText(u.searchParams.get("body") || "", 500)
+  };
+};
+
+/* List-Unsubscribe (RFC 2369) and List-Unsubscribe-Post (RFC 8058) headers ->
+   { https, mailto: { to, subject, body }, oneClick, source: "header" } or null.
+   Only https: and mailto: targets are kept; anything else is dropped. */
+MC.parseListUnsubscribe = function (header, postHeader) {
+  if (typeof header !== "string" || !header) return null;
+  const out = { https: "", mailto: null, oneClick: false, source: "header" };
+  const targets = (header.slice(0, 8000).match(/<[^<>]{1,2000}>/g) || []).slice(0, 10);
+  for (const t of targets) {
+    const v = t.slice(1, -1).replace(/\s+/g, "");
+    if (/^https:/i.test(v)) { if (!out.https) out.https = MC.safeWebUrl(v); }
+    else if (/^mailto:/i.test(v)) { if (!out.mailto) out.mailto = MC.parseMailto(v); }
+  }
+  if (!out.https && !out.mailto) return null;
+  out.oneClick = !!out.https && /List-Unsubscribe\s*=\s*One-Click/i.test(String(postHeader || ""));
+  return out;
+};
+
+/* Gmail's printable page sends links through google.com/url?q=<real link>. */
+MC.unwrapGoogleRedirect = function (href) {
+  try {
+    const u = new URL(href);
+    if (u.protocol === "https:" && /^(www\.)?google\.[a-z.]{2,8}$/.test(u.hostname) && u.pathname === "/url") {
+      return u.searchParams.get("q") || u.searchParams.get("url") || href;
+    }
+  } catch (e) { /* not a URL */ }
+  return href;
+};
+
+/* Words people see on an unsubscribe link, in English and Bulgarian. */
+MC.UNSUB_TEXT = /unsubscribe|opt[\s-]?out|отпиш|отписв|откажете абонамента|прекратете абонамента/i;
+MC.UNSUB_HREF = /unsubscribe|unsub\b|opt[-_]?out/i;
+
+/* Fallback when an email has no List-Unsubscribe header: the last https link
+   whose own text says "unsubscribe" (or, failing that, whose address does).
+   doc is an inert parsed Document (DOMParser): nothing in it runs. */
+MC.findUnsubscribeLink = function (doc) {
+  if (!doc || typeof doc.querySelectorAll !== "function") return null;
+  let byText = "";
+  let byHref = "";
+  const links = Array.from(doc.querySelectorAll("a[href]")).slice(0, 3000);
+  for (const a of links) {
+    const url = MC.safeWebUrl(MC.unwrapGoogleRedirect(a.getAttribute("href") || ""));
+    if (!url) continue;
+    const text = MC.cleanText(a.textContent || a.getAttribute("title") || "", 200);
+    if (text.length <= 80 && MC.UNSUB_TEXT.test(text)) byText = url;
+    else if (MC.UNSUB_HREF.test(new URL(url).pathname + new URL(url).search)) byHref = url;
+  }
+  const https = byText || byHref;
+  return https ? { https, mailto: null, oneClick: false, source: "body" } : null;
+};

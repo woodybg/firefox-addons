@@ -399,6 +399,43 @@ async function readThread(accountId, id) {
   }
 }
 
+/* Unsubscribe, in one of three ways the popup picked:
+   "mail"    send the sender's unsubscribe email (Google sign-in accounts),
+   "web"     open the sender's unsubscribe page in a background tab,
+   "compose" open Gmail's compose window filled in (no-setup accounts).
+   Every target is checked again here; the popup's word is not trusted.
+   No request goes to the sender from the add-on itself. */
+async function unsubscribe(accountId, how, target) {
+  const opts = await MC.getOptions();
+  const { acc } = await findAccount(accountId);
+  if (!acc || acc.service !== "gmail") return { ok: false, error: "Account not available." };
+  const t = target && typeof target === "object" ? target : {};
+  if (how === "web") {
+    const url = MC.safeWebUrl(typeof t.https === "string" ? t.https : "");
+    if (!url) return { ok: false, error: "That unsubscribe link is not safe to open." };
+    await browser.tabs.create({ url, active: false });
+    return { ok: true, how };
+  }
+  const mail = MC.parseMailto("mailto:" + encodeURIComponent(String((t.mailto && t.mailto.to) || "")) +
+    "?subject=" + encodeURIComponent(String((t.mailto && t.mailto.subject) || "")) +
+    "&body=" + encodeURIComponent(String((t.mailto && t.mailto.body) || "")));
+  if (!mail) return { ok: false, error: "That unsubscribe address is not valid." };
+  if (how === "mail") {
+    if (acc.mode !== "api") return { ok: false, error: "Sending needs Google sign-in for this account." };
+    try {
+      await GApi.send(opts, acc.email, { to: mail.to, subject: mail.subject || "Unsubscribe", body: mail.body || "Unsubscribe" });
+    } catch (e) {
+      return { ok: false, error: e instanceof GApi.NeedsSignIn ? "Google sign-in needed." : "Gmail did not send the unsubscribe email." };
+    }
+    return { ok: true, how };
+  }
+  if (how === "compose" && acc.mode === "web") {
+    await openMail(Gmail.composeUrl(acc.index, { to: mail.to, su: mail.subject || "Unsubscribe", body: mail.body || "Unsubscribe" }), false);
+    return { ok: true, how };
+  }
+  return { ok: false, error: "Unknown way to unsubscribe." };
+}
+
 async function sendMail(accountId, draft) {
   const opts = await MC.getOptions();
   const { acc } = await findAccount(accountId);
@@ -587,6 +624,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     case "snoozed": return snoozedList();
     case "read": return readThread(str(msg.accountId), str(msg.id, 40));
     case "send": return sendMail(str(msg.accountId), msg.draft);
+    case "unsubscribe": return unsubscribe(str(msg.accountId), str(msg.how, 10), msg.target);
     case "markAllRead": return markAllRead(str(msg.accountId));
     case "ack": return ackSeen();
     case "dnd": return setDnd(msg.minutes === "tomorrow" ? "tomorrow" : Number(msg.minutes));

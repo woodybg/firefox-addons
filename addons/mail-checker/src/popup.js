@@ -526,6 +526,15 @@ function showMenu(anchor, items, alignLeft) {
     b.addEventListener("click", (ev) => { ev.stopPropagation(); hideMenu(); it.run(); });
     menu.append(b);
   }
+  menu.setAttribute("role", "menu");
+  menu.removeAttribute("aria-label");
+  placeMenu(anchor, alignLeft);
+  const first = menu.querySelector("button");
+  if (first) first.focus();
+}
+
+function placeMenu(anchor, alignLeft) {
+  const menu = $("menu");
   menu.hidden = false;
   const r = anchor.getBoundingClientRect();
   const w = menu.offsetWidth;
@@ -533,8 +542,6 @@ function showMenu(anchor, items, alignLeft) {
   const left = alignLeft ? r.left : r.right - w;
   menu.style.left = Math.max(6, Math.min(window.innerWidth - w - 6, left)) + "px";
   menu.style.top = (r.bottom + 4 + h > window.innerHeight - 6 ? Math.max(6, r.top - h - 4) : r.bottom + 4) + "px";
-  const first = menu.querySelector("button");
-  if (first) first.focus();
 }
 
 function hideMenu() { $("menu").hidden = true; }
@@ -832,7 +839,7 @@ function subjectLink(text, url) {
   return a;
 }
 
-function readHeader(acc, m, detail) {
+function readHeader(acc, m, detail, unsub) {
   const h = el("div", "read-head");
   const subject = el("h2", "read-subject");
   subject.append(subjectLink((detail && detail.subject) || m.subject, m.url));
@@ -848,6 +855,13 @@ function readHeader(acc, m, detail) {
   line.append(el("span", "read-name", name));
   const addr = (detail && detail.fromEmail) || m.fromEmail;
   if (addr) line.append(el("span", "read-addr", "<" + addr + ">"));
+  if (unsub) {
+    const u = el("button", "read-unsub", "Unsubscribe");
+    u.type = "button";
+    u.setAttribute("aria-haspopup", "dialog");
+    u.addEventListener("click", (ev) => { ev.stopPropagation(); unsubConfirm(u, acc, m, name, unsub); });
+    line.append(u);
+  }
   who.append(line);
   if (detail && detail.to) who.append(el("div", "read-to", "to " + detail.to + (detail.cc ? ", cc " + detail.cc : "")));
   meta.append(avatar(name, MC.senderColor(addr || name)), who, el("span", "read-date", MC.formatFullDate((detail && detail.time) || m.time, ui.opts.clock)));
@@ -879,7 +893,7 @@ function renderReader() {
   if (t.kind === "api") {
     const msgs = t.messages || [];
     detail = msgs[ui.shownIndex] || msgs[msgs.length - 1];
-    parts.push(readHeader(acc, m, detail));
+    parts.push(readHeader(acc, m, detail, detail && unsubFor(t, ui.shownIndex, detail.unsub, detail.html)));
     if (msgs.length > 1) {
       const list = el("div", "thread-list");
       msgs.forEach((x, i) => {
@@ -895,7 +909,7 @@ function renderReader() {
     source = detail && detail.html ? Sanitize.html(detail.html, { loadImages: ui.loadImages })
       : Sanitize.text(detail ? detail.text : "");
   } else {
-    parts.push(readHeader(acc, m, null));
+    parts.push(readHeader(acc, m, null, unsubFor(t, "pt", null, t.html)));
     source = Sanitize.html(t.html, { loadImages: ui.loadImages });
   }
 
@@ -934,6 +948,77 @@ function renderReader() {
   }
   parts.push(quickReply(acc, m));
   body.replaceChildren(...parts);
+}
+
+/* ---------- unsubscribe ---------- */
+
+/* The List-Unsubscribe header when Gmail gave us one (Google sign-in),
+   else an "Unsubscribe" link found in the email itself. Worked out once per
+   message. The HTML is parsed inert (DOMParser runs nothing). */
+function unsubFor(thread, key, fromHeader, html) {
+  thread.unsubCache = thread.unsubCache || {};
+  if (!(key in thread.unsubCache)) {
+    let u = fromHeader && (fromHeader.https || fromHeader.mailto) ? fromHeader : null;
+    if (!u && html) {
+      try { u = MC.findUnsubscribeLink(new DOMParser().parseFromString(String(html).slice(0, 2 * 1024 * 1024), "text/html")); } catch (e) { u = null; }
+    }
+    thread.unsubCache[key] = u;
+  }
+  return thread.unsubCache[key];
+}
+
+/* Which way to unsubscribe, best first, as Gmail does: a quiet email from
+   your own account, else the sender's page, else a filled-in email to send. */
+function unsubPlan(acc, unsub) {
+  if (unsub.mailto && acc.mode === "api") return { how: "mail", note: `Sends an unsubscribe email to ${unsub.mailto.to} from your account.` };
+  if (unsub.https) {
+    return { how: "web", note: unsub.source === "body" ? "Opens the unsubscribe link from this email in a new tab." : "Opens the sender's unsubscribe page in a new tab." };
+  }
+  if (unsub.mailto) return { how: "compose", note: `Opens a filled-in email to ${unsub.mailto.to} in Gmail. Press Send there.` };
+  return null;
+}
+
+function unsubConfirm(anchor, acc, m, name, unsub) {
+  const plan = unsubPlan(acc, unsub);
+  if (!plan) return;
+  const menu = $("menu");
+  const box = el("div", "confirm");
+  const title = el("div", "confirm-title", `Unsubscribe from ${name}?`);
+  title.id = "confirm-title";
+  const buttons = el("div", "confirm-buttons");
+  const cancel = el("button", "push", "Cancel");
+  cancel.type = "button";
+  const go = el("button", "push primary", "Unsubscribe");
+  go.type = "button";
+  buttons.append(cancel, go);
+  box.append(title, el("p", "confirm-note", plan.note), buttons);
+  menu.replaceChildren(box);
+  menu.setAttribute("role", "dialog");
+  menu.setAttribute("aria-labelledby", "confirm-title");
+  const close = () => { hideMenu(); anchor.focus(); };
+  cancel.addEventListener("click", (ev) => { ev.stopPropagation(); close(); });
+  go.addEventListener("click", (ev) => { ev.stopPropagation(); hideMenu(); doUnsubscribe(acc, m, plan, unsub); });
+  box.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); close(); }
+    else if (ev.key === "Enter" && ev.target !== cancel) { ev.preventDefault(); ev.stopPropagation(); go.click(); }
+    else if (ev.key === "Tab") { ev.preventDefault(); (document.activeElement === go ? cancel : go).focus(); }
+    else ev.stopPropagation();  /* no mail shortcuts while the question is open */
+  });
+  placeMenu(anchor, true);
+  go.focus();
+}
+
+async function doUnsubscribe(acc, m, plan, unsub) {
+  let res;
+  try {
+    res = await send({ type: "unsubscribe", accountId: acc.id, how: plan.how, target: { https: unsub.https || "", mailto: unsub.mailto || null } });
+  } catch (e) {
+    res = { ok: false, error: "Something went wrong." };
+  }
+  if (!res || !res.ok) { toast((res && res.error) || "Could not unsubscribe.", true); return; }
+  if (plan.how === "compose") { if (!isSidebar) window.close(); return; }
+  toast(plan.how === "mail" ? "Unsubscribe request sent" : "Opened the unsubscribe page in a new tab", false,
+    { label: "Report spam", run: () => act(acc, m, "spam") });
 }
 
 function fmtSize(n) {

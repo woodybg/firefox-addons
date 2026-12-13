@@ -58,6 +58,43 @@ async function t_util() {
   eq(MC.decodeHtmlText("Tom &amp; Jerry&#39;s &lt;b&gt; &amp;lt;"), "Tom & Jerry's <b> &lt;", "decodeHtmlText no double decode");
 }
 
+async function t_unsub() {
+  const p = MC.parseListUnsubscribe;
+  eq(p("<https://news.example/u?a=1&b=2>"), { https: "https://news.example/u?a=1&b=2", mailto: null, oneClick: false, source: "header" }, "List-Unsubscribe https in angle brackets");
+  eq(p("<mailto:out@news.example?subject=Remove%20me>, <https://news.example/u>", "List-Unsubscribe=One-Click"),
+    { https: "https://news.example/u", mailto: { to: "out@news.example", subject: "Remove me", body: "" }, oneClick: true, source: "header" }, "List-Unsubscribe mailto with subject and https, one-click");
+  eq(p("<mailto:out@news.example?body=stop>"), { https: "", mailto: { to: "out@news.example", subject: "", body: "stop" }, oneClick: false, source: "header" }, "mailto with body only");
+  eq(p("<https://a.example/1>, <https://b.example/2>"), { https: "https://a.example/1", mailto: null, oneClick: false, source: "header" }, "first https target kept");
+  eq(p("<javascript:alert(1)>, <http://plain.example/u>, <ftp://x.example/>"), null, "junk schemes refused");
+  eq(p("<javascript:alert(1)>, <https://ok.example/u>"), { https: "https://ok.example/u", mailto: null, oneClick: false, source: "header" }, "junk dropped, https kept");
+  eq(p("https://no-brackets.example/u"), null, "target without angle brackets ignored");
+  eq(p(""), null, "missing header gives nothing");
+  eq(p(undefined), null, "absent header gives nothing");
+  eq(p("<mailto:a@x.com,b@y.com>"), null, "mailto to two addresses refused");
+  eq(p("<mailto:not-an-address>"), null, "mailto without valid address refused");
+  eq(p("<https://user:pw@x.example/u>"), null, "https with password refused");
+  eq(p("<https://x.example/u>", "List-Unsubscribe=One-Click").oneClick, true, "one-click flag read");
+  eq(p("<mailto:a@x.com>", "List-Unsubscribe=One-Click").oneClick, false, "one-click needs an https target");
+  eq(p("<https://x.example/" + "a".repeat(2100) + ">"), null, "over-long target refused");
+  eq(MC.safeWebUrl("https://192.168.1.1/u"), "", "numeric host refused");
+  eq(MC.safeWebUrl("https://x.example:8443/u"), "", "port refused");
+  eq(MC.unwrapGoogleRedirect("https://www.google.com/url?q=https://n.example/unsubscribe%3Fid%3D1&sa=D"), "https://n.example/unsubscribe?id=1", "Gmail print-view redirect unwrapped");
+  const doc = (h) => new DOMParser().parseFromString(h, "text/html");
+  const f = MC.findUnsubscribeLink;
+  eq(f(doc('<p>Hi</p><a href="https://shop.example/sale">Sale</a><p><a href="https://shop.example/x?u=9">Unsubscribe</a></p>')),
+    { https: "https://shop.example/x?u=9", mailto: null, oneClick: false, source: "body" }, "body link found by its text");
+  eq(f(doc('<a href="https://bg.example/o">Отпишете се</a>')).https, "https://bg.example/o", "Bulgarian unsubscribe text found");
+  eq(f(doc('<a href="https://bg.example/o2">отписване от бюлетина</a>')).https, "https://bg.example/o2", "Bulgarian 'otpisvane' found");
+  eq(f(doc('<a href="https://n.example/opt-out">Opt out</a>')).https, "https://n.example/opt-out", "opt out text found");
+  eq(f(doc('To stop these emails <a href="https://n.example/email/unsubscribe?t=1">click here</a>')).https, "https://n.example/email/unsubscribe?t=1", "link address says unsubscribe");
+  eq(f(doc('<a href="javascript:alert(1)">Unsubscribe</a><a href="http://n.example/u">Unsubscribe</a>')), null, "non-https unsubscribe links refused");
+  eq(f(doc('<a href="https://www.google.com/url?q=https://n.example/leave&amp;sa=D">Unsubscribe</a>')).https, "https://n.example/leave", "redirected print-view link unwrapped");
+  eq(f(doc('<a href="https://www.google.com/url?q=javascript:alert(1)">Unsubscribe</a>')), null, "redirect to a bad scheme refused");
+  eq(f(doc('<p>Thanks for your order.</p><a href="https://shop.example/order">View order</a>')), null, "no unsubscribe link, nothing shown");
+  eq(f(doc('<a href="https://n.example/a">Unsubscribe</a> <a href="https://n.example/b">unsubscribe</a>')).https, "https://n.example/b", "last match wins (newest message in a thread)");
+  eq(f(null), null, "no document, nothing");
+}
+
 async function t_gmailParse() {
   const xml = FX.atom("anna@gmail.com", [
     { id: "18c1a2b3c4d5e6f7", subject: "Hello <b>", snippet: "snip", from: "Bob ‮evil", fromEmail: "bob@x.com", time: iso(5) },
@@ -229,7 +266,7 @@ async function t_background_api() {
     if (p === "labels/INBOX") return { body: { threadsUnread: 42 } };
     if (p === "threads" ) return { body: { threads: [{ id: "19a0000000000001" }, { id: "bad/../id" }], resultSizeEstimate: 2 } };
     if (p === "threads/19a0000000000001" && u.searchParams.get("format") === "metadata") return { body: { id: "19a0000000000001", messages: [{ id: "19a0000000000001", labelIds: ["UNREAD", "INBOX", "STARRED"], internalDate: String(Date.now() - 60000), snippet: "Can we meet &amp; talk?", payload: { headers: [{ name: "From", value: "\"Lee, Kim\" <kim@x.com>" }, { name: "Subject", value: "Meeting" }] } }] } };
-    if (p === "threads/19a0000000000001" && u.searchParams.get("format") === "full") return { body: { id: "19a0000000000001", messages: [{ id: "19a0000000000001", labelIds: ["UNREAD"], internalDate: "1700000000000", payload: { mimeType: "multipart/alternative", headers: [{ name: "From", value: "Kim <kim@x.com>" }, { name: "Subject", value: "Meeting" }, { name: "Message-ID", value: "<abc@x.com>" }, { name: "To", value: "me@company.com" }], parts: [
+    if (p === "threads/19a0000000000001" && u.searchParams.get("format") === "full") return { body: { id: "19a0000000000001", messages: [{ id: "19a0000000000001", labelIds: ["UNREAD"], internalDate: "1700000000000", payload: { mimeType: "multipart/alternative", headers: [{ name: "From", value: "Kim <kim@x.com>" }, { name: "Subject", value: "Meeting" }, { name: "Message-ID", value: "<abc@x.com>" }, { name: "To", value: "me@company.com" }, { name: "List-Unsubscribe", value: "<mailto:leave@list.x.com?subject=unsubscribe>, <https://x.com/u?id=7>" }, { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" }], parts: [
       { mimeType: "text/plain", headers: [{ name: "Content-Type", value: "text/plain; charset=UTF-8" }], body: { data: b64u("Здравей <b>") } },
       { mimeType: "text/html", headers: [{ name: "Content-Type", value: "text/html; charset=UTF-8" }], body: { data: b64u("<p>Здравей</p><script>x</script>") } },
       { mimeType: "application/pdf", filename: "plan.pdf", body: { size: 2048, attachmentId: "a" } }] } }] } };
@@ -254,6 +291,7 @@ async function t_background_api() {
   ok(m.from === "Lee, Kim" && m.fromEmail === "kim@x.com" && m.starred && m.snippet === "Can we meet & talk?", "api message parsed");
   const th = await readThread(me.id, m.id);
   ok(th.ok && th.messages[0].text.startsWith("Здравей") && th.messages[0].html.includes("<p>Здравей</p>") && th.messages[0].attachments[0].name === "plan.pdf", "api thread decoded with UTF-8 and attachment listed");
+  eq(th.messages[0].unsub, { https: "https://x.com/u?id=7", mailto: { to: "leave@list.x.com", subject: "unsubscribe", body: "" }, oneClick: true, source: "header" }, "api thread carries the List-Unsubscribe targets");
   let a = await doAction(me.id, [m.id], "archive");
   ok(a.ok && modified[0][0].endsWith("/modify") && JSON.stringify(modified[0][1]) === JSON.stringify({ removeLabelIds: ["INBOX"] }), "api archive removes INBOX");
   a = await doAction(me.id, [m.id], "trash");
@@ -322,6 +360,35 @@ async function t_background_api() {
   ok(/^From: me@company\.com$/m.test(headers) && /^In-Reply-To: <abc@x\.com> X: y$/m.test(headers), "from and in-reply-to set, one line");
   ok(sent[0].threadId === "19a0000000000001", "reply stays in thread");
   console.log("RAW HEADERS\n" + headers);
+
+  /* unsubscribe */
+  const tabsBefore = __log.tabsCreated.length;
+  let un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: me.id, how: "mail", target: { mailto: { to: "leave@list.x.com", subject: "unsubscribe", body: "" } } });
+  const rawU = atob(sent[sent.length - 1].raw.replace(/-/g, "+").replace(/_/g, "/"));
+  ok(un.ok && /^To: leave@list\.x\.com$/m.test(rawU) && /^Subject: unsubscribe$/m.test(rawU) && /^From: me@company\.com$/m.test(rawU) && !sent[sent.length - 1].threadId, "unsubscribe email sent from the account to the list address only");
+  const nSent = sent.length;
+  un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: me.id, how: "mail", target: { mailto: { to: "a@x.com, spy@evil.com" } } });
+  ok(!un.ok && sent.length === nSent, "unsubscribe to two addresses refused");
+  un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: me.id, how: "mail", target: { mailto: { to: "a@x.com\r\nBcc: spy@evil.com" } } });
+  ok(!un.ok && sent.length === nSent, "unsubscribe address with a line break refused");
+  un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: me.id, how: "web", target: { https: "https://x.com/u?id=7" } });
+  const tab = __log.tabsCreated[__log.tabsCreated.length - 1];
+  ok(un.ok && tab.url === "https://x.com/u?id=7" && tab.active === false, "unsubscribe page opened in a background tab");
+  for (const badUrl of ["javascript:alert(1)", "http://x.com/u", "https://user:pw@x.com/", "https://127.0.0.1/u", "https://localhost/u", "file:///etc/passwd", "data:text/html,x"]) {
+    const n = __log.tabsCreated.length;
+    un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: me.id, how: "web", target: { https: badUrl } });
+    ok(!un.ok && __log.tabsCreated.length === n, "unsubscribe refuses " + badUrl);
+  }
+  un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: me.id, how: "post", target: { https: "https://x.com/u" } });
+  ok(!un.ok, "unknown unsubscribe way refused");
+  ok(__log.tabsCreated.length === tabsBefore + 1, "only one tab opened by the unsubscribe tests");
+  if (web) {
+    un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: web.id, how: "mail", target: { mailto: { to: "leave@list.x.com" } } });
+    ok(!un.ok && sent.length === nSent, "no-setup account cannot send the unsubscribe email itself");
+    un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: web.id, how: "compose", target: { mailto: { to: "leave@list.x.com", subject: "" } } });
+    const ct = new URL(__log.tabsCreated[__log.tabsCreated.length - 1].url);
+    ok(un.ok && ct.hostname === "mail.google.com" && ct.searchParams.get("view") === "cm" && ct.searchParams.get("to") === "leave@list.x.com" && ct.searchParams.get("su") === "Unsubscribe", "no-setup account gets Gmail compose filled in");
+  }
   /* Silent sign-in that answers for another account is refused. */
   await browser.storage.session.set({ apiTokens: {} });
   const realHandler = FX.apiHandler;
@@ -377,7 +444,7 @@ async function t_messages() {
 }
 
 (async () => {
-  for (const t of [t_util, t_gmailParse, t_sanitize, t_background_web, t_background_api, t_abv, t_messages]) {
+  for (const t of [t_util, t_unsub, t_gmailParse, t_sanitize, t_background_web, t_background_api, t_abv, t_messages]) {
     try { await t(); } catch (e) { results.push({ ok: false, name: t.name + " threw: " + e.message + " " + (e.stack || "").split("\n")[1] }); }
   }
   window.__done = true;

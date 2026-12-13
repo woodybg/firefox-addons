@@ -311,6 +311,7 @@ GApi.readThread = async function (opts, email, id) {
       references: MC.cleanText(header(m, "References"), 4000),
       time: Number(m.internalDate) ? new Date(Number(m.internalDate)).toISOString() : "",
       unread: Array.isArray(m.labelIds) && m.labelIds.includes("UNREAD"),
+      unsub: MC.parseListUnsubscribe(header(m, "List-Unsubscribe"), header(m, "List-Unsubscribe-Post")),
       html: acc.html.slice(0, 2 * 1024 * 1024),
       text: acc.text.slice(0, 1024 * 1024),
       attachments: acc.attachments.slice(0, 50)
