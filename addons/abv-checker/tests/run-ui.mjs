@@ -255,6 +255,13 @@ await op.click("#diag-copy");
 await op.waitForTimeout(200);
 check(await op.isVisible("#diag-text") && /Structure only/.test(await op.inputValue("#diag-text")), "diagnostic info shown so you can see what is copied");
 check(await op.evaluate(() => window.__sent.some((m) => m.type === "abvDiagnose")), "diagnostic asks the background");
+{
+  const box = op.locator("input.mailhost").first();
+  await box.fill("nm81");
+  await op.waitForTimeout(800);
+  check(await op.evaluate(() => window.__sent.some((m) => m.type === "abvSetMailHost" && m.host === "nm81")) && /Saved/.test(await op.locator(".mailhost-saved").first().textContent()),
+    "mail server saved while typing, with a Saved note");
+}
 await op.screenshot({ path: out + "/settings-accounts-light.png" });
 await op.click("#btn-add-account");
 check(await op.isVisible("#abv-email") && await op.isVisible("#abv-pass"), "Add account shows the form");

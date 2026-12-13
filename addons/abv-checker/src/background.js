@@ -331,18 +331,33 @@ async function setMailHost(email, host) {
   await browser.storage.local.set({ abvMailHosts: map });
 }
 
+/* Which account an open webmail tab belongs to: the signed-in one, or, when
+   ABV's marker can't be read, the only account (or the only one whose
+   server is not known yet). */
 async function rememberMailHost(url) {
   try {
     const u = new URL(url);
     if (u.protocol !== "https:" || !Abv.isMailHost(u.hostname) || !/^\/Mail\.html/.test(u.pathname)) return;
     const accs = await getAbvAccounts();
-    let who = await signedInAs();
-    /* ABV's sign-in marker unreadable: with one account only, it is that one. */
-    if (!who && accs.length === 1) who = accs[0].email;
-    if (!who || !accs.some((a) => a.email === who)) return;
     const { map } = await mailHosts();
-    if (map[who] !== u.hostname) await setMailHost(who, u.hostname);
+    let who = await signedInAs();
+    /* Signed in to an ABV account this add-on doesn't check: not ours. */
+    if (who && !accs.some((a) => a.email === who)) return;
+    if (!who && accs.length === 1) who = accs[0].email;
+    if (!who) {
+      if (accs.some((a) => map[a.email] === u.hostname)) return;
+      const open = accs.filter((a) => !Abv.isMailHost(map[a.email]));
+      if (open.length === 1) who = open[0].email;
+    }
+    if (who && map[who] !== u.hostname) await setMailHost(who, u.hostname);
   } catch (e) { /* not a URL */ }
+}
+
+/* Learn from webmail tabs that were already open (before an update, say). */
+async function learnFromOpenTabs() {
+  let tabs = [];
+  try { tabs = await browser.tabs.query({ url: "https://*.abv.bg/Mail.html*" }); } catch (e) { tabs = []; }
+  for (const t of tabs || []) if (t && isMailboxUrl(t.url)) await rememberMailHost(t.url);
 }
 
 function isPortalUrl(u) {
@@ -418,6 +433,7 @@ if (browser.tabs.onUpdated) {
     if (toMailbox.size) maybeMoveToMailbox(tabId, url);
   });
 }
+learnFromOpenTabs();
 if (browser.tabs.onRemoved) browser.tabs.onRemoved.addListener((tabId) => toMailbox.delete(tabId));
 
 /* The open webmail tab on this server, if any. */
@@ -439,7 +455,10 @@ async function openAccount(email, background, target) {
   const who = await signedInAs();
   const otherSignedIn = !!(who && email && who !== email);
   const account = email || who || (await firstAccountWithMail()) || "";
-  const host = otherSignedIn ? "" : await mailHostFor(account);
+  let host = await mailHostFor(account);
+  if (!host) { await learnFromOpenTabs(); host = await mailHostFor(account); }
+  /* Server known: always straight to it. ABV's webmail shows its own sign-in
+     if needed; the add-on never signs anyone out for a click on an email. */
   if (host) {
     const mailTab = await openMailTab(host);
     if (mailTab) {
@@ -453,7 +472,7 @@ async function openAccount(email, background, target) {
     return true;
   }
   if (email && who !== email) await browser.storage.local.set({ abvLoginHint: { email, exp: Date.now() + 2 * 60 * 1000 } });
-  const url = otherSignedIn ? Abv.LOGOUT_URL : Abv.HOME_URL;
+  const url = otherSignedIn && !t.mid ? Abv.LOGOUT_URL : Abv.HOME_URL;
   const tab = await openTab(url, background);
   if (tab) {
     const want = { email: account, fid: t.fid, mid: t.mid, until: Date.now() + TO_MAILBOX_MS };
@@ -742,18 +761,27 @@ async function abvMailHostInfo() {
 async function abvDiagnose(email) {
   const stored = (await getAbvAccounts()).find((a) => a.email === email);
   if (!stored) return { ok: false, error: "Account not found." };
+  await learnFromOpenTabs();
+  const who = await signedInAs();
+  const { abvLastHandoff } = await browser.storage.session.get("abvLastHandoff");
+  let mailTabs = [];
+  try { mailTabs = ((await browser.tabs.query({ url: "https://*.abv.bg/*" })) || []).map((t) => { try { const u = new URL(t.url); return u.hostname + u.pathname; } catch (e) { return ""; } }).filter(Boolean).slice(0, 10); } catch (e) { mailTabs = []; }
+  const local = {
+    addonVersion: MC.VERSION,
+    accounts: (await getAbvAccounts()).length,
+    mailServer: (await mailHostFor(email)) || "(not known)",
+    abvSignedIn: who ? (who === email ? "this account" : "another account") : "(marker not readable or signed out)",
+    abvTabsOpen: mailTabs
+  };
+  if (abvLastHandoff) local.lastMailboxOpen = abvLastHandoff;
   let res;
   try {
     res = await withAccess(stored, (token) => Abv.diagnose(token));
   } catch (e) {
     res = { error: "Could not reach ABV." };
   }
-  if (!res || res.error || !res.report) return { ok: false, error: (res && res.error) || "Could not reach ABV." };
-  const { abvLastHandoff } = await browser.storage.session.get("abvLastHandoff");
-  if (abvLastHandoff) res.report.lastMailboxOpen = abvLastHandoff;
-  res.report.mailServer = (await mailHostFor(email)) || "(not known)";
-  res.report.abvSignInMarkerReadable = !!(await signedInAs());
-  return { ok: true, text: JSON.stringify(res.report, null, 2) };
+  const report = Object.assign(local, res && res.report ? res.report : { abvError: (res && res.error) || "Could not reach ABV." });
+  return { ok: true, text: JSON.stringify(report, null, 2) };
 }
 
 async function findAccount(accountId) {
