@@ -73,7 +73,7 @@ function openAccount(acc, background, m) {
    opens it in a background tab. */
 function subjectLink(acc, m, text) {
   const a = el("a", "read-subject-link");
-  a.href = "https://nm.abv.bg/Mail.html";
+  a.href = "#";
   a.title = "Open on abv.bg";
   a.append(el("span", "read-subject-text", text), el("i", "i-open"));
   const go = (ev) => {
