@@ -69,7 +69,8 @@
       create: async (o) => { log.tabsCreated.push(o); return { id: 99, windowId: 1, url: o.url }; },
       update: async (id, o) => { log.tabsUpdated.push([id, o]); return { id, windowId: 1, url: o.url }; },
       onUpdated: { addListener: (f) => { window.__tabUpdated = f; } },
-      sendMessage: async (id, m) => { (log.tabMsgs = log.tabMsgs || []).push([id, m]); return window.__portalReply === undefined ? { ok: true, host: "nm80.abv.bg" } : window.__portalReply; },
+      get: async (id) => (window.__tabById || {})[id] || { id, url: "" },
+      sendMessage: async (id, m) => { if (m && m.type === "abvIsSignInPage") return !!window.__signInPage; (log.tabMsgs = log.tabMsgs || []).push([id, m]); return window.__portalReply === undefined ? { ok: true, host: "nm80.abv.bg" } : window.__portalReply; },
       onRemoved: { addListener: () => {} }
     },
     windows: { update: async () => ({}), get: async () => ({ focused: true }) },
