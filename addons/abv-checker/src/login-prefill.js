@@ -18,6 +18,7 @@
       links.find((a) => ok(a) && /^(Поща|Входящи|Моята поща)\b/i.test((a.textContent || a.title || "").trim()) && !/#$/.test(a.href));
   };
   browser.runtime.onMessage.addListener((msg, sender) => {
+    if (msg && msg.type === "abvIsSignInPage") return Promise.resolve(!!document.getElementById("password"));
     if (!msg || msg.type !== "abvFollowMailLink" || (sender && sender.id && sender.id !== browser.runtime.id)) return undefined;
     return new Promise((resolve) => {
       let tries = 0;

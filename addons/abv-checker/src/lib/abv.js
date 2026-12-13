@@ -16,9 +16,9 @@ const Abv = {};
 Abv.TOKEN_URL = "https://passport.abv.bg/sc/oauth/token";
 Abv.CAPTCHA_URL = "https://passport.abv.bg/app/profiles/nativeclient/captcha";
 Abv.API = "https://apis.abv.bg/mobile/sc/";
-/* ABV's webmail (the mailbox itself). home.abv.bg is ABV's portal page and
-   is only used for signing in. */
-Abv.INBOX_URL = "https://nm.abv.bg/Mail.html";
+/* ABV's homepage. The webmail address depends on each account's server
+   (see mailUrl below), so it is never hardcoded. */
+Abv.INBOX_URL = "https://home.abv.bg/";
 
 /* ABV's webmail runs on numbered servers (nm80.abv.bg and so on); each
    account lives on one of them. The bare nm.abv.bg does not open a mailbox
