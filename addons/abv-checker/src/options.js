@@ -219,8 +219,24 @@ async function renderAbv() {
   knownAccounts = (list || []).map((email) => ({ email }));
   const ul = $("abv-list");
   ul.replaceChildren();
+  const hosts = (await send({ type: "abvMailHosts" })) || {};
   for (const email of list || []) {
     const li = acctRow(email, "ABV.bg");
+    /* The account's ABV mail server, found by itself once you open your
+       mailbox on abv.bg, or typed here (it is in the address bar there). */
+    const host = el("input", "mailhost");
+    host.type = "text";
+    host.placeholder = "Mail server, e.g. nm80";
+    host.value = hosts[email] || "";
+    host.maxLength = 40;
+    host.spellcheck = false;
+    host.setAttribute("aria-label", "Mail server for " + email);
+    host.title = "Your ABV mailbox address starts with this, e.g. nm80.abv.bg. Found by itself after you open your mailbox once.";
+    host.addEventListener("change", async () => {
+      const r = await send({ type: "abvSetMailHost", email, host: host.value });
+      if (r && r.ok) { host.value = r.host; host.classList.remove("bad"); } else host.classList.add("bad");
+    });
+    li.append(host);
     const btn = el("button", "", "Remove");
     btn.type = "button";
     btn.setAttribute("aria-label", "Remove " + email);

@@ -29,7 +29,15 @@
           location.assign(a.href);
           return;
         }
-        if (++tries > 40) { resolve({ ok: false }); return; }
+        if (++tries > 40) {
+          /* Not found: describe ABV's mail-like links by host and path only
+             (no text, no query), for Settings > Copy diagnostic info. */
+          const seen = [...document.querySelectorAll("a[href]")].map((a) => { try { return new URL(a.href); } catch (e) { return null; } })
+            .filter((u) => u && /(^|\.)abv\.bg$/.test(u.hostname) && /mail|nm\d*\.|pos?hta|inbox/i.test(u.hostname + u.pathname))
+            .slice(0, 10).map((u) => u.hostname + u.pathname.slice(0, 60));
+          resolve({ ok: false, seen, links: document.querySelectorAll("a[href]").length });
+          return;
+        }
         setTimeout(look, 250);
       };
       look();
