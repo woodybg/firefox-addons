@@ -312,9 +312,16 @@ body.compact .quick { top: 5px; }
   background: var(--avatar); color: var(--avatar-text); font-weight: 600; font-size: 14px;
 }
 .read-who { flex: 1; min-width: 0; }
-.read-from { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.read-name { font-weight: 600; }
-.read-addr { color: var(--muted); margin-left: 6px; font-size: 12px; }
+.read-from { display: flex; align-items: baseline; min-width: 0; white-space: nowrap; }
+.read-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.read-addr { color: var(--muted); margin-left: 6px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* Gmail web: a quiet underlined "Unsubscribe" right after the sender. */
+.read-unsub {
+  flex: none; margin-left: 8px; padding: 0; border: 0; background: none; color: var(--muted);
+  font: inherit; font-size: 12px; text-decoration: underline; cursor: pointer;
+}
+.read-unsub:hover { color: var(--text); }
+.read-unsub:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 2px; }
 .read-to { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .read-date { color: var(--muted); font-size: 12px; flex: none; align-self: flex-start; }
 .thread-list { flex: none; max-height: 92px; overflow-y: auto; border-top: 1px solid var(--line); padding: 3px 0; }
@@ -393,6 +400,10 @@ select.c-input { appearance: auto; }
 .menu-hint { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
 .menu-head { padding: 6px 10px 3px; color: var(--faint); font-size: 11.5px; }
 .menu-sep { height: 1px; background: var(--line); margin: 4px 6px; }
+.confirm { padding: 10px 12px 8px; width: 290px; }
+.confirm-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.confirm-note { margin: 6px 0 12px; color: var(--muted); font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.confirm-buttons { display: flex; justify-content: flex-end; gap: 8px; }
 .toast {
   position: fixed; left: 14px; bottom: 38px; z-index: 11; display: flex; align-items: center; gap: 20px;
   padding: 9px 14px; border-radius: 6px; background: var(--toast); color: var(--toast-text); font-size: 12.5px; max-width: 460px;

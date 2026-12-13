@@ -33,14 +33,16 @@
         if (msg.accountId.includes("maria.petrova")) return { ok: true, kind: "api", messages: [
           { id: "m1", from: "Georgi Ivanov", fromEmail: "georgi@example.com", to: "maria.petrova@gmail.com", subject: "Plans for Saturday", time: ago(60 * 30), unread: false, html: "<p>Shall we go hiking?</p>", text: "Shall we go hiking?", attachments: [] },
           { id: "m2", from: "Maria Petrova", fromEmail: "maria.petrova@gmail.com", to: "georgi@example.com", subject: "Re: Plans for Saturday", time: ago(60 * 20), unread: false, html: "<p>Yes!</p>", text: "Yes!", attachments: [] },
-          { id: "m3", from: "Georgi Ivanov", fromEmail: "georgi@example.com", to: "maria.petrova@gmail.com", subject: "Re: Plans for Saturday", messageId: "<x@example.com>", time: ago(4), unread: true, html: newsletter, text: "Hi Maria", attachments: [{ name: "route-map.pdf", size: 482000 }] }
+          { id: "m3", from: "Georgi Ivanov", fromEmail: "georgi@example.com", to: "maria.petrova@gmail.com", subject: "Re: Plans for Saturday", messageId: "<x@example.com>", time: ago(4), unread: true,
+            unsub: { https: "https://trail.example/unsubscribe?u=1", mailto: { to: "leave@trail.example", subject: "unsubscribe", body: "" }, oneClick: true, source: "header" }, html: newsletter, text: "Hi Maria", attachments: [{ name: "route-map.pdf", size: 482000 }] }
         ] };
-        return { ok: true, kind: "printview", html: "<html><body><table><tr><td><b>Linear</b><p>ENG-412 Export fails on Safari</p></td></tr></table></body></html>" };
+        return { ok: true, kind: "printview", html: "<html><body><table><tr><td><b>Linear</b><p>ENG-412 Export fails on Safari</p><p><a href='https://www.google.com/url?q=https://linear.example/unsubscribe%3Fk%3D2&amp;sa=D'>Unsubscribe</a></p></td></tr></table></body></html>" };
       case "action": window.__actions = (window.__actions || []).concat([msg]); {
         for (const a of state.accounts) if (a.id === msg.accountId && ["archive", "trash", "read", "spam"].includes(msg.action)) { a.messages = a.messages.filter((m) => !msg.ids.includes(m.id)); a.unread--; }
       } return { ok: true };
       case "open": window.__opens = (window.__opens || []).concat([{ url: msg.url, background: msg.background }]); return true;
       case "send": window.__sent = msg; return { ok: true };
+      case "unsubscribe": window.__unsubs = (window.__unsubs || []).concat([msg]); return { ok: true, how: msg.how };
       case "stopSpeaking": case "speak": return true;
       case "addGoogleAccount": window.__addAccount = true; return true;
       case "view": window.__views = (window.__views || []).concat([msg]); {
