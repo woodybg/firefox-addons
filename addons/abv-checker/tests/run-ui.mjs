@@ -216,6 +216,28 @@ for (const dark of [false, true]) {
   await sp.close();
 }
 
+// mail server unknown: the popup asks once, then opens the email
+{
+  const hp = await popupPage();
+  await hp.evaluate(() => { window.__askHost = true; window.__hostSet = false; window.__openCount = 0; });
+  await hp.click(".row >> nth=0");
+  await hp.waitForSelector("a.read-subject-link");
+  await hp.click("a.read-subject-link");
+  await hp.waitForTimeout(150);
+  check(await hp.isVisible("#host-ask") && await hp.evaluate(() => document.activeElement && document.activeElement.id === "host-input"), "server unknown: asks for the mailbox address, box focused");
+  await hp.screenshot({ path: out + "/popup-ask-host.png" });
+  await hp.fill("#host-input", "abv");
+  await hp.click("#host-form button[type=submit]");
+  await hp.waitForTimeout(100);
+  check(await hp.isVisible("#host-error") && await hp.isVisible("#host-ask"), "wrong address: says how to type it");
+  await hp.fill("#host-input", "nm80.abv.bg");
+  await hp.press("#host-input", "Enter");
+  await hp.waitForTimeout(150);
+  const o = await hp.evaluate(() => ({ n: window.__openCount, m: window.__opened, set: window.__sent.filter((x) => x.type === "abvSetMailHost").pop() }));
+  check(o.n === 2 && o.m.target.mid === "501" && o.set.email === "maria@abv.bg" && o.set.host === "nm80.abv.bg", "address saved, then that email opens");
+  await hp.close();
+}
+
 // ABV gave a count but no readable list: say so, with Open mailbox
 {
   const lp = await popupPage({ listProblem: true, last: "abv:maria@abv.bg" });

@@ -367,8 +367,24 @@ Abv.normalizeMessage = function (raw, fid) {
     unread: unread === true,
     unreadKnown: unread !== null,
     attachment: Abv.hasAttachment(raw),
-    starred: truthy(pick(raw, Abv.F.starred))
+    starred: truthy(pick(raw, Abv.F.starred)),
+    /* ABV's list rows carry status 0/1 without saying which is unread;
+       unreadOnly works it out against ABV's unread count. */
+    status: raw.status === 0 || raw.status === 1 ? raw.status : null
   };
+};
+
+/* Which status value means unread, worked out from the folder's unread
+   count: a value seen on more rows than ABV counts unread can't be it. */
+Abv.unreadStatus = function (messages, unreadCount) {
+  const rows = messages.filter((m) => m.status === 0 || m.status === 1);
+  if (!rows.length || rows.length !== messages.length) return null;
+  const n = Math.max(0, unreadCount || 0);
+  const c = [0, 1].map((v) => rows.filter((m) => m.status === v).length);
+  const fits = [0, 1].filter((v) => c[v] <= n);
+  if (fits.length === 1) return fits[0];
+  const exact = fits.filter((v) => c[v] === n && n > 0);
+  return exact.length === 1 ? exact[0] : null;
 };
 
 /* The unread emails of a list. When ABV's rows do not say which are unread,
@@ -376,6 +392,11 @@ Abv.normalizeMessage = function (raw, fid) {
    (ABV lists newest first, like its website), and guessed is set. */
 Abv.unreadOnly = function (messages, unreadCount, limit) {
   if (messages.some((m) => m.unreadKnown)) {
+    return { messages: messages.filter((m) => m.unread).slice(0, limit), guessed: false };
+  }
+  const v = Abv.unreadStatus(messages, unreadCount);
+  if (v !== null) {
+    messages.forEach((m) => { m.unread = m.status === v; m.unreadKnown = true; });
     return { messages: messages.filter((m) => m.unread).slice(0, limit), guessed: false };
   }
   const sorted = messages.slice().sort((a, b) => (b.time || 0) - (a.time || 0));
@@ -498,7 +519,8 @@ Abv.normalizeDetail = function (raw, fid, knownId) {
     attachments: Array.isArray(atts) ? atts.slice(0, 30).filter((a) => a && typeof a === "object").map((a) => ({
       name: Abv.text(pick(a, ["filename", "fileName", "name", "title"]), 120) || "attachment",
       size: Math.max(0, parseInt(pick(a, ["size", "length", "filesize"]), 10) || 0),
-      aid: Abv.cleanId(pick(a, ["aid", "attid", "attId", "attachmentId", "attachment_id", "id", "partId", "part_id", "part"]))
+      /* ABV's message/get: attachments[].attachmentId (seen on a real account) */
+      aid: Abv.cleanId(pick(a, ["attachmentId"]))
     })) : []
   });
 };
@@ -648,6 +670,7 @@ Abv.diagnose = async function (accessToken) {
   const inbox = fl.find((x) => x.role === "inbox");
   const fid = inbox && inbox.id ? inbox.id : "10";
   report.inboxFound = !!inbox;
+  report.inboxUnread = inbox ? inbox.unread : null;
   report.calls = [];
   let firstId = "";
   for (const [key, params] of Abv.LIST_TRIES(fid, 20)) {
@@ -663,6 +686,8 @@ Abv.diagnose = async function (accessToken) {
       accepted: Abv.ok(r),
       rowsFound: rows.length,
       unreadFlagFound: rows.some((m) => m.unreadKnown),
+      statusCounts: { "0": rows.filter((m) => m.status === 0).length, "1": rows.filter((m) => m.status === 1).length },
+      unreadStatusWorkedOut: Abv.unreadStatus(rows, inbox ? inbox.unread : 0),
       shape: Abv.shape(r.json)
     });
   }
