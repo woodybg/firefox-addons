@@ -299,10 +299,6 @@ async function signedInAs() {
   }
 }
 
-/* Tabs this add-on sent to sign in, to be moved on to the mailbox once ABV
-   shows its portal page signed in. Kept in memory for 10 minutes. */
-const toMailbox = new Map();
-const TO_MAILBOX_MS = 10 * 60 * 1000;
 
 function isMailboxUrl(u) {
   return typeof u === "string" && /^https:\/\/nm\d{0,3}\.abv\.bg\//.test(u);
@@ -331,94 +327,118 @@ async function setMailHost(email, host) {
   await browser.storage.local.set({ abvMailHosts: map });
 }
 
+/* Which account an open webmail tab belongs to: the signed-in one, or, when
+   ABV's marker can't be read, the only account (or the only one whose
+   server is not known yet). */
 async function rememberMailHost(url) {
   try {
     const u = new URL(url);
     if (u.protocol !== "https:" || !Abv.isMailHost(u.hostname) || !/^\/Mail\.html/.test(u.pathname)) return;
     const accs = await getAbvAccounts();
-    let who = await signedInAs();
-    /* ABV's sign-in marker unreadable: with one account only, it is that one. */
-    if (!who && accs.length === 1) who = accs[0].email;
-    if (!who || !accs.some((a) => a.email === who)) return;
     const { map } = await mailHosts();
-    if (map[who] !== u.hostname) await setMailHost(who, u.hostname);
+    let who = await signedInAs();
+    /* Signed in to an ABV account this add-on doesn't check: not ours. */
+    if (who && !accs.some((a) => a.email === who)) return;
+    if (!who && accs.length === 1) who = accs[0].email;
+    if (!who) {
+      if (accs.some((a) => map[a.email] === u.hostname)) return;
+      const open = accs.filter((a) => !Abv.isMailHost(map[a.email]));
+      if (open.length === 1) who = open[0].email;
+    }
+    if (who && map[who] !== u.hostname) await setMailHost(who, u.hostname);
   } catch (e) { /* not a URL */ }
 }
 
-function isPortalUrl(u) {
-  return typeof u === "string" && /^https:\/\/(www\.)?(home\.)?abv\.bg\/?(\?[^#]*)?(#.*)?$/.test(u);
+/* Learn from webmail tabs that were already open (before an update, say). */
+async function learnFromOpenTabs() {
+  let tabs = [];
+  try { tabs = await browser.tabs.query({ url: "https://*.abv.bg/Mail.html*" }); } catch (e) { tabs = []; }
+  for (const t of tabs || []) if (t && isMailboxUrl(t.url)) await rememberMailHost(t.url);
 }
 
-/* Opening ABV's webmail signed in. ABV's webmail needs the session it got
-   from ABV's own sign-in, on the account's own server (nm80.abv.bg etc.):
-   - a webmail tab already open on that server is reused (only its #address
-     changes: #inbox:fid/<folder> or #message:fid/<folder>:mid/<email>);
-   - else, signed in and the server known: open the webmail there;
-   - else ABV's homepage opens (signing out another account first, or the
-     sign-in page with your address typed in). When it shows you signed in,
-     the add-on goes on to your server if it knows it, or follows ABV's own
-     "Поща" link; when the tab reaches the webmail its server is learned.
-   If the mailbox is not reached, a notification says so. */
-async function maybeMoveToMailbox(tabId, url) {
-  const want = toMailbox.get(tabId);
-  if (!want) return;
-  if (Date.now() > want.until) { toMailbox.delete(tabId); return; }
-  if (isMailboxUrl(url) && /\/Mail\.html/.test(url)) {
-    const host = new URL(url).hostname;
-    if (!Abv.isMailHost(host)) return; /* bare nm.abv.bg: wait for ABV to move on */
-    toMailbox.delete(tabId);
-    await rememberMailHost(url);
-    if (want.fid || want.mid) {
-      const target = Abv.mailUrl(host, want.fid, want.mid);
-      if (target && target !== url) { try { await browser.tabs.update(tabId, { url: target }); } catch (e) { /* tab gone */ } }
-    }
-    return;
-  }
-  if (!isPortalUrl(url) || want.followed) return;
-  const who = await signedInAs();
-  /* Another account still signed in (being signed out): wait. */
-  if (who && want.email && who !== want.email) return;
-  const host = await mailHostFor(want.email || who);
-  /* Server unknown and nobody signed in (ABV's sign-in page): wait. */
-  if (!host && !who) return;
-  want.followed = true;
-  if (host) {
-    try { await browser.tabs.update(tabId, { url: Abv.mailUrl(host, want.fid, want.mid) }); } catch (e) { /* tab gone */ }
-    toMailbox.delete(tabId);
-    return;
-  }
-  let r = null;
-  try { r = await browser.tabs.sendMessage(tabId, { type: "abvFollowMailLink" }); } catch (e) { r = null; }
-  await browser.storage.session.set({ abvLastHandoff: { at: Date.now(), ok: !!(r && r.ok), seen: r && Array.isArray(r.seen) ? r.seen.slice(0, 10) : [], links: (r && r.links) || 0 } });
-  if (r && r.ok) {
-    setTimeout(() => { if (toMailbox.get(tabId) === want) { toMailbox.delete(tabId); handoffFailed(); } }, 20000);
-  } else {
-    toMailbox.delete(tabId);
-    handoffFailed();
-  }
+/* ---------- opening an email in ABV's webmail ----------
+   Seen on a real account (Dec 2026): the webmail (nmNN.abv.bg/Mail.html)
+   only has a session after ABV's homepage hands it over: home.abv.bg shows
+   "Добре дошли", your address and a НАПРЕД button, which leads to
+   nmNN.abv.bg/Mail.html. Without that session the webmail says "невалидна
+   сесия". So:
+   - a webmail tab already open on your server is reused (only its #address
+     changes: #message:fid/<folder>:mid/<email>);
+   - otherwise home.abv.bg opens in a new tab with a pending open; the
+     content script presses НАПРЕД (or you do), and when that tab reaches
+     nmNN.abv.bg/Mail.html the server is remembered and the tab moves on to
+     the email. Pending opens expire after 3 minutes. */
+const PENDING_MS = 3 * 60 * 1000;
+const DIRECT_WATCH_MS = 30 * 1000;
+
+async function pendingOpens() {
+  const p = await sessionGet("abvPendingOpen", {});
+  const now = Date.now();
+  for (const k of Object.keys(p)) if (!p[k] || p[k].until < now) delete p[k];
+  return p;
+}
+async function setPending(tabId, v) {
+  const p = await pendingOpens();
+  if (v) p[tabId] = v; else delete p[tabId];
+  await browser.storage.session.set({ abvPendingOpen: p });
+}
+async function noteLastOpen(patch) {
+  const cur = await sessionGet("abvLastOpen", {});
+  await browser.storage.session.set({ abvLastOpen: Object.assign(cur, patch) });
+}
+function hostPath(url) {
+  try { const u = new URL(url); return u.hostname + u.pathname; } catch (e) { return ""; }
+}
+function isWebmailPage(url) {
+  try { const u = new URL(url); return u.protocol === "https:" && Abv.isMailHost(u.hostname) && u.pathname === "/Mail.html"; } catch (e) { return false; }
 }
 
-/* Never leave you on ABV's homepage without a word. */
-function handoffFailed() {
-  try {
-    browser.notifications.create("abv-handoff", {
-      type: "basic",
-      iconUrl: browser.runtime.getURL("icons/icon-96.png"),
-      title: "ABV Checker",
-      message: "Could not open your ABV mailbox by itself. Click \"Поща\" on abv.bg once (the add-on then learns your mail server), or type it in Settings > Accounts, e.g. nm80."
-    });
-  } catch (e) { /* notifications off */ }
+async function onTabComplete(tabId, url) {
+  const p = await pendingOpens();
+  const want = p[tabId];
+  if (!want) { if (isMailboxUrl(url)) rememberMailHost(url); return; }
+  if (want.kind === "direct") {
+    /* reused webmail tab: if it was sent away from the webmail, go through
+       ABV's homepage, once */
+    if (isWebmailPage(url)) { await setPending(tabId, null); return; }
+    await noteLastOpen({ finalHostPath: hostPath(url) });
+    if (want.restarted) { await setPending(tabId, null); return; }
+    await setPending(tabId, { kind: "home", email: want.email, fid: want.fid, mid: want.mid, until: Date.now() + PENDING_MS, restarted: true });
+    await noteLastOpen({ route: "home" });
+    try { await browser.tabs.update(tabId, { url: Abv.HOME_URL }); } catch (e) { /* tab gone */ }
+    return;
+  }
+  if (!isWebmailPage(url)) return; /* still on ABV's homepage or sign-in */
+  const host = new URL(url).hostname;
+  await setPending(tabId, null);
+  if (want.email && !want.wrongProfile) await setMailHost(want.email, host);
+  await noteLastOpen({ reachedMail: true, finalHostPath: hostPath(url) });
+  const target = Abv.mailUrl(host, want.fid, want.mid);
+  if ((want.fid || want.mid) && target !== url) { try { await browser.tabs.update(tabId, { url: target }); } catch (e) { /* tab gone */ } }
 }
 
 if (browser.tabs.onUpdated) {
   browser.tabs.onUpdated.addListener((tabId, info, tab) => {
     if (info.status !== "complete") return;
-    const url = (tab && tab.url) || "";
-    if (isMailboxUrl(url)) rememberMailHost(url);
-    if (toMailbox.size) maybeMoveToMailbox(tabId, url);
+    onTabComplete(tabId, (tab && tab.url) || "");
   });
 }
-if (browser.tabs.onRemoved) browser.tabs.onRemoved.addListener((tabId) => toMailbox.delete(tabId));
+if (browser.tabs.onRemoved) browser.tabs.onRemoved.addListener((tabId) => { setPending(tabId, null); });
+learnFromOpenTabs();
+
+/* Access to all of abv.bg given from a click in the popup (which Firefox
+   may have closed while asking): open what was clicked, once, if still fresh. */
+async function openAfterAccess() {
+  if (!(await browser.permissions.contains({ origins: ["https://*.abv.bg/*"] }).catch(() => false))) return false;
+  const want = await sessionGet("abvOpenAfterAccess", null);
+  await browser.storage.session.remove("abvOpenAfterAccess");
+  await learnFromOpenTabs();
+  if (!want || !(want.until > Date.now())) return false;
+  await openAccount(MC.cleanEmail(want.email), want.background === true,
+    want.target && typeof want.target === "object" ? { fid: want.target.fid, mid: want.target.mid } : null);
+  return true;
+}
+if (browser.permissions && browser.permissions.onAdded) browser.permissions.onAdded.addListener(() => { openAfterAccess(); });
 
 /* The open webmail tab on this server, if any. */
 async function openMailTab(host) {
@@ -429,47 +449,46 @@ async function openMailTab(host) {
   return mail.find((t) => t.active) || mail[0] || null;
 }
 
-/* The one way every button opens ABV. target: optional { fid, mid }.
-   With the account's server known, the webmail opens there directly; ABV's
-   sign-in marker is only used to sign out a different account first. */
-/* How long a tab may sit on ABV's homepage before the add-on says so. */
-let PORTAL_WAIT_MS = 45000;
+/* The one way every button opens ABV. target: optional { fid, mid }. */
 async function openAccount(email, background, target) {
   const t = target && typeof target === "object" ? { fid: Abv.cleanId(target.fid), mid: Abv.cleanId(target.mid) } : {};
   const who = await signedInAs();
-  const otherSignedIn = !!(who && email && who !== email);
   const account = email || who || (await firstAccountWithMail()) || "";
-  const host = otherSignedIn ? "" : await mailHostFor(account);
-  if (host) {
-    const mailTab = await openMailTab(host);
-    if (mailTab) {
-      const props = { active: !background };
-      if (t.fid || t.mid) props.url = Abv.mailUrl(host, t.fid, t.mid);
-      const tab = await browser.tabs.update(mailTab.id, props);
-      if (tab && !background && browser.windows) { try { await browser.windows.update(tab.windowId, { focused: true }); } catch (e) { /* none */ } }
-    } else {
-      await openTab(Abv.mailUrl(host, t.fid, t.mid), background, true);
-    }
-    return true;
+  let host = await mailHostFor(account);
+  if (!host) { await learnFromOpenTabs(); host = await mailHostFor(account); }
+  const mailTab = host ? await openMailTab(host) : null;
+  if (mailTab) {
+    const props = { active: !background };
+    if (t.fid || t.mid) props.url = Abv.mailUrl(host, t.fid, t.mid);
+    await browser.storage.session.set({ abvLastOpen: { route: "direct", at: Date.now() } });
+    await setPending(mailTab.id, { kind: "direct", email: account, fid: t.fid, mid: t.mid, until: Date.now() + DIRECT_WATCH_MS });
+    const tab = await browser.tabs.update(mailTab.id, props);
+    if (tab && !background && browser.windows) { try { await browser.windows.update(tab.windowId, { focused: true }); } catch (e) { /* none */ } }
+    return { ok: true, opened: true };
   }
-  if (email && who !== email) await browser.storage.local.set({ abvLoginHint: { email, exp: Date.now() + 2 * 60 * 1000 } });
-  const url = otherSignedIn ? Abv.LOGOUT_URL : Abv.HOME_URL;
-  const tab = await openTab(url, background);
-  if (tab) {
-    const want = { email: account, fid: t.fid, mid: t.mid, until: Date.now() + TO_MAILBOX_MS };
-    toMailbox.set(tab.id, want);
-    /* Never stay on ABV's homepage without a word. */
-    setTimeout(async () => {
-      if (toMailbox.get(tab.id) !== want) return;
-      let cur = null;
-      try { cur = await browser.tabs.get(tab.id); } catch (e) { cur = null; }
-      if (cur && isPortalUrl(cur.url) && !(await browser.tabs.sendMessage(tab.id, { type: "abvIsSignInPage" }).catch(() => false))) {
-        toMailbox.delete(tab.id);
-        handoffFailed();
-      }
-    }, PORTAL_WAIT_MS);
-    if (url === Abv.HOME_URL && tab.status === "complete" && isPortalUrl(tab.url)) maybeMoveToMailbox(tab.id, tab.url);
-  }
+  /* Through ABV's homepage: signed out, ABV's sign-in shows with your
+     address typed in; signed in, НАПРЕД takes you to the webmail. */
+  if (account && who !== account) await browser.storage.local.set({ abvLoginHint: { email: account, exp: Date.now() + 2 * 60 * 1000 } });
+  await browser.storage.session.set({ abvLastOpen: { route: "home", at: Date.now() } });
+  const tab = await openTab(Abv.HOME_URL, background, true);
+  if (tab) await setPending(tab.id, { kind: "home", email: account, fid: t.fid, mid: t.mid, until: Date.now() + PENDING_MS });
+  return { ok: true, opened: true };
+}
+
+/* The content script on home.abv.bg asks whether its tab has a pending
+   open, and reports what it found (button found, pressed, other profile). */
+async function homePending(tabId) {
+  const want = (await pendingOpens())[tabId];
+  return want && want.kind === "home" ? { email: want.email } : null;
+}
+async function homeReport(tabId, r) {
+  const p = await pendingOpens();
+  const want = p[tabId];
+  if (!want || want.kind !== "home") return false;
+  const rep = { buttonFound: r.buttonFound === true, clicked: r.clicked === true, wrongProfile: r.wrongProfile === true };
+  if (rep.wrongProfile) { want.wrongProfile = true; await setPending(tabId, want); }
+  else if (want.wrongProfile) { want.wrongProfile = false; await setPending(tabId, want); }
+  await noteLastOpen(rep);
   return true;
 }
 
@@ -616,6 +635,16 @@ function fromOwnPage(sender) {
 
 const str = (v, max) => (typeof v === "string" ? v.slice(0, max || 500) : "");
 
+/* Our own content script on ABV's homepage: two questions only, about its
+   own tab. Nothing else is answered there. */
+browser.runtime.onMessage.addListener((msg, sender) => {
+  if (!sender || sender.id !== browser.runtime.id || !sender.tab || typeof sender.tab.id !== "number" ||
+    typeof sender.url !== "string" || !/^https:\/\/home\.abv\.bg\//.test(sender.url) || !msg) return undefined;
+  if (msg.type === "abvHomePending") return homePending(sender.tab.id);
+  if (msg.type === "abvHomeReport") return homeReport(sender.tab.id, msg);
+  return undefined;
+});
+
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (!fromOwnPage(sender) || !msg || typeof msg.type !== "string") return undefined;
   switch (msg.type) {
@@ -716,13 +745,15 @@ async function downloadAttachment(accountId, fid, id, aid, name) {
   const { acc } = await findAccount(accountId);
   if (!acc) return { ok: false, error: "Account not available." };
   const f = fid || acc.inboxFid;
-  const host = await mailHostFor(acc.email);
-  /* Only with ABV's webmail open on your server and signed in to this
-     account: the download needs the webmail's own session. Otherwise the
-     email is opened on abv.bg to download it there. */
+  let host = await mailHostFor(acc.email);
+  if (!host) { await learnFromOpenTabs(); host = await mailHostFor(acc.email); }
+  /* The download needs the webmail's own session, so only with ABV's webmail
+     open on your server (and not signed in to another account). Otherwise
+     the email is opened there, to download it from ABV's page. */
   const mailTab = await openMailTab(host);
   const url = Abv.attachmentUrl(host, f, id, aid, name);
-  if (!url || !mailTab || (await signedInAs()) !== acc.email) {
+  const who = await signedInAs();
+  if (!url || !mailTab || (who && who !== acc.email)) {
     await openAccount(acc.email, false, { fid: f, mid: id });
     return { ok: true, opened: true };
   }
@@ -742,18 +773,27 @@ async function abvMailHostInfo() {
 async function abvDiagnose(email) {
   const stored = (await getAbvAccounts()).find((a) => a.email === email);
   if (!stored) return { ok: false, error: "Account not found." };
+  await learnFromOpenTabs();
+  const who = await signedInAs();
+  let mailTabs = [];
+  try { mailTabs = ((await browser.tabs.query({ url: "https://*.abv.bg/*" })) || []).map((t) => { try { const u = new URL(t.url); return u.hostname + u.pathname; } catch (e) { return ""; } }).filter(Boolean).slice(0, 10); } catch (e) { mailTabs = []; }
+  const local = {
+    addonVersion: MC.VERSION,
+    lastOpen: await (async () => { const o = await sessionGet("abvLastOpen", null); return o ? { route: o.route || "", buttonFound: !!o.buttonFound, clicked: !!o.clicked, wrongProfile: !!o.wrongProfile, reachedMail: !!o.reachedMail, finalHostPath: o.finalHostPath || "" } : null; })(),
+    siteAccessAllAbv: browser.permissions ? await browser.permissions.contains({ origins: ["https://*.abv.bg/*"] }).catch(() => null) : null,
+    accounts: (await getAbvAccounts()).length,
+    mailServer: (await mailHostFor(email)) || "(not known)",
+    abvSignedIn: who ? (who === email ? "this account" : "another account") : "(marker not readable or signed out)",
+    abvTabsOpen: mailTabs
+  };
   let res;
   try {
     res = await withAccess(stored, (token) => Abv.diagnose(token));
   } catch (e) {
     res = { error: "Could not reach ABV." };
   }
-  if (!res || res.error || !res.report) return { ok: false, error: (res && res.error) || "Could not reach ABV." };
-  const { abvLastHandoff } = await browser.storage.session.get("abvLastHandoff");
-  if (abvLastHandoff) res.report.lastMailboxOpen = abvLastHandoff;
-  res.report.mailServer = (await mailHostFor(email)) || "(not known)";
-  res.report.abvSignInMarkerReadable = !!(await signedInAs());
-  return { ok: true, text: JSON.stringify(res.report, null, 2) };
+  const report = Object.assign(local, res && res.report ? res.report : { abvError: (res && res.error) || "Could not reach ABV." });
+  return { ok: true, text: JSON.stringify(report, null, 2) };
 }
 
 async function findAccount(accountId) {

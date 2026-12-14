@@ -4,46 +4,67 @@
    address into the "username" box so Firefox's saved password for it can be
    used. It never reads, writes or sees a password, and does nothing otherwise.
 
-   Second job, only when ABV Checker's background asks for it in a tab it
-   opened itself: on ABV's portal (signed in), follow ABV's own "Поща" link,
-   so ABV hands the sign-in over to its webmail. Web pages cannot send this
-   request; only the add-on can. */
+   Second job, on home.abv.bg only, and only in a tab ABV Checker opened to
+   show you an email: ABV's homepage says "Добре дошли", your address and a
+   НАПРЕД button that opens your mailbox. If the page shows that account's
+   address, it presses НАПРЕД once (found by its text only). Not found within
+   3 seconds: a small bar asks you to press it. Another address shown: it
+   presses nothing and says so. */
 (() => {
-  if (!browser.runtime || !browser.runtime.onMessage || location.hostname !== "home.abv.bg") return;
-  const MAIL_HOST = /^nm\d{0,3}\.abv\.bg$/;
-  const findLink = () => {
-    const links = [...document.querySelectorAll("a[href]")];
-    const ok = (a) => { try { const u = new URL(a.href); return u.protocol === "https:" && /(^|\.)abv\.bg$/.test(u.hostname); } catch (e) { return false; } };
-    return links.find((a) => ok(a) && MAIL_HOST.test(new URL(a.href).hostname)) ||
-      links.find((a) => ok(a) && /^(Поща|Входящи|Моята поща)\b/i.test((a.textContent || a.title || "").trim()) && !/#$/.test(a.href));
+  if (location.hostname !== "home.abv.bg" || !browser.runtime || !browser.runtime.sendMessage) return;
+  const WORD = "НАПРЕД";
+  const visible = (e) => !!(e.getClientRects().length && getComputedStyle(e).visibility !== "hidden");
+  const label = (e) => ((e.tagName === "INPUT" ? e.value : e.textContent) || "").trim().toUpperCase();
+  /* First a real button or link; else the deepest visible element whose
+     own text is НАПРЕД (markup of ABV's page not known in detail). */
+  const findButton = () => {
+    const first = [...document.querySelectorAll("button, input[type=submit], input[type=button], a, [role=button]")]
+      .find((e) => label(e) === WORD && visible(e));
+    if (first) return first;
+    const all = [...document.querySelectorAll("body *")].filter((e) => !/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(e.tagName) && (e.textContent || "").trim().toUpperCase() === WORD);
+    return all.find((e) => visible(e) && !all.some((d) => d !== e && e.contains(d))) || null;
   };
-  browser.runtime.onMessage.addListener((msg, sender) => {
-    if (msg && msg.type === "abvIsSignInPage") return Promise.resolve(!!document.getElementById("password"));
-    if (!msg || msg.type !== "abvFollowMailLink" || (sender && sender.id && sender.id !== browser.runtime.id)) return undefined;
-    return new Promise((resolve) => {
-      let tries = 0;
-      const look = () => {
-        const a = findLink();
-        if (a) {
-          const host = new URL(a.href).hostname;
-          resolve({ ok: true, host: MAIL_HOST.test(host) ? host : "" });
-          location.assign(a.href);
+  const addresses = () => ((document.body && document.body.innerText) || "").toLowerCase().match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g) || [];
+  const bar = (text) => {
+    if (document.getElementById("abv-checker-bar")) return;
+    const b = document.createElement("div");
+    b.id = "abv-checker-bar";
+    b.setAttribute("role", "status");
+    b.textContent = text;
+    b.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#fff8e1;color:#3c3c3c;" +
+      "border-bottom:1px solid #f0d58c;font:13px/1.4 system-ui,sans-serif;padding:8px 16px;text-align:center";
+    (document.body || document.documentElement).append(b);
+  };
+  const ask = () => browser.runtime.sendMessage({ type: "abvHomePending" }).catch(() => null);
+  const report = (r) => browser.runtime.sendMessage(Object.assign({ type: "abvHomeReport" }, r)).catch(() => null);
+  const run = async () => {
+    let want = await ask();
+    if (!want) { await new Promise((r) => setTimeout(r, 400)); want = await ask(); }
+    if (!want || typeof want.email !== "string") return;
+    const email = want.email.toLowerCase();
+    const started = Date.now();
+    const look = () => {
+      /* ABV's sign-in form: the other job fills in the address; wait. */
+      if (document.getElementById("password")) { if (Date.now() - started < 3000) setTimeout(look, 150); return; }
+      const btn = findButton();
+      if (btn) {
+        const seen = addresses();
+        if (email && seen.length && !seen.includes(email)) {
+          report({ buttonFound: true, clicked: false, wrongProfile: true });
+          bar("ABV Checker: abv.bg is signed in to another profile. Use \"Влез с друг профил\" to sign in as " + want.email + ", then press НАПРЕД and your email will open.");
           return;
         }
-        if (++tries > 40) {
-          /* Not found: describe ABV's mail-like links by host and path only
-             (no text, no query), for Settings > Copy diagnostic info. */
-          const seen = [...document.querySelectorAll("a[href]")].map((a) => { try { return new URL(a.href); } catch (e) { return null; } })
-            .filter((u) => u && /(^|\.)abv\.bg$/.test(u.hostname) && /mail|nm\d*\.|pos?hta|inbox/i.test(u.hostname + u.pathname))
-            .slice(0, 10).map((u) => u.hostname + u.pathname.slice(0, 60));
-          resolve({ ok: false, seen, links: document.querySelectorAll("a[href]").length });
-          return;
-        }
-        setTimeout(look, 250);
-      };
-      look();
-    });
-  });
+        report({ buttonFound: true, clicked: true });
+        btn.click();
+        return;
+      }
+      if (Date.now() - started < 3000) { setTimeout(look, 150); return; }
+      report({ buttonFound: false, clicked: false });
+      bar("ABV Checker: press НАПРЕД and your email will open.");
+    };
+    look();
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run, { once: true }); else run();
 })();
 (() => {
   const KEY = "abvLoginHint";

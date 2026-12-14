@@ -64,8 +64,25 @@ function toast(text, isError, undo) {
    email m, ABV's webmail opens on that email. */
 function openAccount(acc, background, m) {
   const target = m ? { fid: m.fid || (acc && acc.inboxFid) || "", mid: m.id } : (acc && ui.view && ui.view.fid ? { fid: ui.view.fid } : null);
-  send({ type: "openAccount", email: acc ? acc.email : "", background: !!background, target })
-    .finally(() => { if (!isSidebar && !background) window.close(); });
+  const msg = { type: "openAccount", email: acc ? acc.email : "", background: !!background, target };
+  const done = () => { if (!isSidebar && !background) window.close(); };
+  if (ui.access === false && browser.permissions && browser.permissions.request) {
+    /* No access to all of abv.bg: ask Firefox now, inside this click. The
+       open is kept for 2 minutes; once access is given the background opens
+       it (Firefox may close this popup while it asks). Refused: open as
+       usual, through ABV's homepage. */
+    browser.storage.session.set({ abvOpenAfterAccess: { email: msg.email, background: msg.background, target, until: Date.now() + 2 * 60 * 1000 } });
+    return browser.permissions.request({ origins: ABV_ORIGINS }).catch(() => false).then(async (granted) => {
+      ui.access = !!granted;
+      refreshAccess();
+      if (!granted) {
+        await browser.storage.session.remove("abvOpenAfterAccess").catch(() => {});
+        await send(msg).catch(() => null);
+      }
+      done();
+    });
+  }
+  return send(msg).catch(() => null).finally(done);
 }
 
 /* The subject in the reading view: a real link to the email in ABV's
@@ -1070,9 +1087,23 @@ browser.storage.onChanged.addListener((changes, area) => {
   }
 });
 
+/* Installs from before 1.1.6 had access to a few abv.bg sites only, and
+   Firefox does not add new sites on update: without nm80.abv.bg the add-on
+   can't see your mailbox tab. Ask once, with Firefox's own prompt. */
+const ABV_ORIGINS = ["https://*.abv.bg/*"];
+async function refreshAccess() {
+  const ok = !browser.permissions || await browser.permissions.contains({ origins: ABV_ORIGINS }).catch(() => true);
+  ui.access = ok;
+  $("access-note").hidden = ok;
+}
+$("access-allow").addEventListener("click", () => {
+  browser.permissions.request({ origins: ABV_ORIGINS }).catch(() => false).then(refreshAccess);
+});
+
 (async function init() {
   ui.opts = await MC.getOptions();
   applyLook();
+  await refreshAccess();
   ui.state = await send({ type: "getState" });
   const { lastAccount } = await browser.storage.local.get("lastAccount").catch(() => ({}));
   ui.view = { accountId: pickStartView(typeof lastAccount === "string" ? lastAccount : ""), fid: "" };

@@ -232,11 +232,24 @@ async function renderAbv() {
     host.spellcheck = false;
     host.setAttribute("aria-label", "Mail server for " + email);
     host.title = "Your ABV mailbox address starts with this, e.g. nm80.abv.bg. Found by itself after you open your mailbox once.";
-    host.addEventListener("change", async () => {
+    const saved = el("span", "mailhost-saved");
+    saved.setAttribute("role", "status");
+    let timer = 0;
+    const save = async (final) => {
+      clearTimeout(timer);
       const r = await send({ type: "abvSetMailHost", email, host: host.value });
-      if (r && r.ok) { host.value = r.host; host.classList.remove("bad"); } else host.classList.add("bad");
-    });
-    li.append(host);
+      if (r && r.ok) {
+        if (final) host.value = r.host;
+        host.classList.remove("bad");
+        saved.textContent = r.host ? "Saved" : "";
+      } else if (final) {
+        host.classList.add("bad");
+        saved.textContent = "Type it like nm80";
+      }
+    };
+    host.addEventListener("input", () => { saved.textContent = ""; clearTimeout(timer); timer = setTimeout(() => save(false), 500); });
+    host.addEventListener("change", () => save(true));
+    li.append(host, saved);
     const btn = el("button", "", "Remove");
     btn.type = "button";
     btn.setAttribute("aria-label", "Remove " + email);

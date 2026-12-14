@@ -25,6 +25,7 @@
   }
   const ev = () => { const ls = []; return { addListener: (f) => ls.push(f), _ls: ls }; };
   const onMessage = ev();
+  const permAdded = ev();
   const BASE = "moz-extension://test-uuid/";
   window.__log = log;
   window.browser = {
@@ -79,6 +80,7 @@
       launchWebAuthFlow: async (o) => window.__authFlow(o)
     },
     cookies: { get: async (o) => { const v = (window.__cookies || {})[o.name]; return v ? { name: o.name, value: v } : null; } },
-    permissions: { contains: async () => true, request: async () => true }
+    permissions: { contains: async () => window.__granted !== false, onAdded: permAdded,
+      request: async () => { if (window.__denyAccess) return false; window.__granted = true; permAdded._ls.forEach((f) => f({ origins: ["https://*.abv.bg/*"] })); return true; } }
   };
 })();

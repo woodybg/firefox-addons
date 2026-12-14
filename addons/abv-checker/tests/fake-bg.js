@@ -41,9 +41,14 @@
       case "getState": case "check": return JSON.parse(JSON.stringify(state));
       case "dndState": return { active: false, until: 0 };
       case "ack": return true;
-      case "openAccount": window.__opened = msg; return true;
+      case "openAccount": window.__opened = msg; window.__openCount = (window.__openCount || 0) + 1;
+        return window.__askHost && !window.__hostSet ? { ok: false, needHost: true, email: msg.email } : { ok: true, opened: true };
       case "abvMailHosts": return { "maria@abv.bg": "nm80.abv.bg" };
-      case "abvSetMailHost": return { ok: true, host: msg.host };
+      case "abvSetMailHost": {
+        const h = /^\s*(nm\d{1,3})(\.abv\.bg)?\s*$/i.exec(msg.host || "");
+        if (window.__askHost) { if (!h) return { ok: false, error: "Type it like nm80.abv.bg" }; window.__hostSet = true; return { ok: true, host: h[1].toLowerCase() + ".abv.bg" }; }
+        return { ok: true, host: msg.host };
+      }
       case "abvDiagnose": return { ok: true, text: JSON.stringify({ note: "Structure only", calls: [{ call: "messages/get/list", rowsFound: 0, shape: { result: { messages: { "[array]": 3 } } } }] }, null, 2) };
       case "read": {
         const acc = accOf(msg.accountId);

@@ -156,6 +156,8 @@ body.searching .title-switch, body.searching .appbar .spacer, body.searching #bt
 .me:hover { box-shadow: 0 0 0 3px var(--hover-strong); }
 .me .avatar-img { width: 32px; height: 32px; }
 
+.access-note:not([hidden]) { display: flex; align-items: center; gap: 12px; color: var(--text); }
+.access-note span { flex: 1; }
 .banner { flex: none; padding: 6px 16px; font-size: 12px; color: var(--muted); background: var(--bar); border-bottom: 1px solid var(--line); }
 
 /* ---------- list ---------- */
