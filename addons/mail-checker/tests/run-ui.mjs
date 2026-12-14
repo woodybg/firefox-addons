@@ -376,6 +376,15 @@ let op = await settingsPage(false);
 check(JSON.stringify(await op.locator(".side button").allTextContents()) === JSON.stringify(CATS), "sidebar categories in order");
 check(await op.locator("section[data-section]:visible").count() === 1 && await op.isVisible("[data-section=accounts]"), "opens on Accounts only");
 check(await op.locator("details:not([open])").count() === await op.locator("details").count(), "Learn more and Advanced start closed");
+{
+  const before = await op.inputValue("#client-id");
+  const SID = "123456-abcdefghijkl.apps.googleusercontent.com";
+  await op.evaluate(async (id) => { await browser.storage.sync.set({ syncClientId: id }); await MC.adoptSyncedClientId(id); }, SID);
+  await op.waitForTimeout(200);
+  check(before === "" && await op.inputValue("#client-id") === SID && (await op.getAttribute("#client-synced", "hidden")) === null, "Client ID arriving from Sync shows in open Settings");
+  await op.evaluate(async () => { await MC.setOptions({ apiClientId: "" }); });
+  await op.reload(); await op.waitForTimeout(600);
+}
 check(await op.locator("main p.help, main span.help").evaluateAll((ns) => ns.every((n) => n.textContent.trim().split(/\s+/).length <= 12)), "help lines are 12 words or fewer");
 check(await op.locator(".lbl > span:first-child, .lbl > b").evaluateAll((ns) => ns.every((n) => n.textContent.trim().split(/\s+/).length <= 6)), "labels are short");
 check(await op.locator("#abv-list .acct-row").count() >= 1 && await op.locator("#abv-list .acct-row .dot").count() >= 1, "accounts listed with colour dot");
