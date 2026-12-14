@@ -591,6 +591,10 @@ async function start() {
 browser.runtime.onInstalled.addListener(start);
 browser.runtime.onStartup.addListener(start);
 browser.storage.onChanged.addListener((changes, area) => {
+  if (area === "sync") {
+    if (changes[MC.SYNC_KEY]) MC.adoptSyncedClientId(changes[MC.SYNC_KEY].newValue).catch(() => {});
+    return;
+  }
   if (area !== "local" || !changes.options) return;
   schedule();
   /* Only re-check mail when a setting that changes what is checked moved. */

@@ -443,8 +443,47 @@ async function t_messages() {
   ok(r2 === undefined, "message from web page ignored");
 }
 
+async function t_sync() {
+  const L = browser.storage.local, S = browser.storage.sync;
+  const A = "123456-abcdefghijkl.apps.googleusercontent.com", B = "654321-zyxwvutsrqpo.apps.googleusercontent.com";
+  const saved = await L.get(null);
+  const resetAll = async () => { await L.remove(["options", "clientIdFromSync"]); await S.clear(); };
+  await resetAll();
+  await L.set({ options: MC.normalizeOptions({ apiClientId: A }) });
+  await S.set({ syncClientId: B });
+  await sleep(20);
+  eq((await MC.getOptions()).apiClientId, A, "sync: local Client ID wins over synced");
+  await resetAll();
+  await S.set({ syncClientId: B });
+  await sleep(20);
+  await L.remove(["options", "clientIdFromSync"]);
+  eq((await MC.getOptions()).apiClientId, B, "sync: empty local takes synced Client ID");
+  eq((await L.get("options")).options.apiClientId, B, "sync: synced Client ID copied to local");
+  eq((await L.get("clientIdFromSync")).clientIdFromSync, true, "sync: marked as synced for Settings");
+  await resetAll();
+  await S.set({ syncClientId: "evil" });
+  eq((await MC.getOptions()).apiClientId, "", "sync: bad synced value ignored");
+  await resetAll();
+  await S.set({ syncClientId: A });
+  await sleep(30);
+  eq((await L.get("options")).options && (await L.get("options")).options.apiClientId, A, "sync: onChanged copies into empty local");
+  await S.set({ syncClientId: B });
+  await sleep(30);
+  eq((await MC.getOptions()).apiClientId, A, "sync: onChanged never overwrites local");
+  await resetAll();
+  await MC.setOptions({ apiClientId: A, theme: "dark" });
+  eq(await S.get(null), { syncClientId: A }, "sync: saving writes only the Client ID to sync");
+  await MC.setOptions({ intervalMin: 5 });
+  eq(await S.get(null), { syncClientId: A }, "sync: other settings never reach sync");
+  await MC.setOptions({ apiClientId: "" });
+  eq((await MC.getOptions()).apiClientId, "", "sync: clearing empties local");
+  eq(await S.get(null), {}, "sync: clearing empties sync");
+  await resetAll();
+  await L.set(saved);
+}
+
 (async () => {
-  for (const t of [t_util, t_unsub, t_gmailParse, t_sanitize, t_background_web, t_background_api, t_abv, t_messages]) {
+  for (const t of [t_util, t_unsub, t_gmailParse, t_sanitize, t_background_web, t_background_api, t_abv, t_messages, t_sync]) {
     try { await t(); } catch (e) { results.push({ ok: false, name: t.name + " threw: " + e.message + " " + (e.stack || "").split("\n")[1] }); }
   }
   window.__done = true;
