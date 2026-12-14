@@ -64,37 +64,9 @@ function toast(text, isError, undo) {
    email m, ABV's webmail opens on that email. */
 function openAccount(acc, background, m) {
   const target = m ? { fid: m.fid || (acc && acc.inboxFid) || "", mid: m.id } : (acc && ui.view && ui.view.fid ? { fid: ui.view.fid } : null);
-  return send({ type: "openAccount", email: acc ? acc.email : "", background: !!background, target, ask: true })
+  return send({ type: "openAccount", email: acc ? acc.email : "", background: !!background, target })
     .catch(() => null)
-    .then((r) => {
-      if (r && r.needHost) { askMailHost(r.email, () => openAccount(acc, background, m)); return; }
-      if (!isSidebar && !background) window.close();
-    });
-}
-
-/* ABV's webmail server for this account is not known yet: ask once, in the
-   popup, instead of opening ABV's homepage. */
-function askMailHost(email, then) {
-  const box = $("host-ask"), input = $("host-input"), err = $("host-error");
-  hideMenu();
-  input.value = "";
-  err.hidden = true;
-  box.hidden = false;
-  input.focus();
-  const close = () => { box.hidden = true; $("host-form").onsubmit = null; $("host-cancel").onclick = null; box.onkeydown = null; };
-  $("host-cancel").onclick = close;
-  box.onkeydown = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); ev.preventDefault(); close(); } else ev.stopPropagation(); };
-  $("host-form").onsubmit = async (ev) => {
-    ev.preventDefault();
-    /* While you are here, let Firefox give the add-on access to all of
-       abv.bg (1.1.6 widened it; older installs may lack nm80.abv.bg), so it
-       can find the server by itself next time. Asked within your click. */
-    if (browser.permissions && browser.permissions.request) browser.permissions.request({ origins: ["https://*.abv.bg/*"] }).catch(() => false);
-    const r = await send({ type: "abvSetMailHost", email, host: input.value }).catch(() => null);
-    if (!r || !r.ok || !r.host) { err.hidden = false; input.focus(); return; }
-    close();
-    then();
-  };
+    .finally(() => { if (!isSidebar && !background) window.close(); });
 }
 
 /* The subject in the reading view: a real link to the email in ABV's
@@ -916,9 +888,8 @@ function renderReader() {
       row.append(el("span", "att-name", a.name), el("span", "att-size", fmtSize(a.size)), el("span", "att-action", a.aid ? "Download" : "Open on abv.bg"));
       row.addEventListener("click", async () => {
         if (!a.aid) { openAccount(acc, false, m); return; }
-        const r = await send({ type: "download", accountId: acc.id, fid: m.fid || acc.inboxFid, id: m.id, aid: a.aid, name: a.name, ask: true }).catch(() => null);
-        if (r && r.needHost) askMailHost(r.email, () => row.click());
-        else if (!r || !r.ok) toast((r && r.error) || "Could not download.", true);
+        const r = await send({ type: "download", accountId: acc.id, fid: m.fid || acc.inboxFid, id: m.id, aid: a.aid, name: a.name }).catch(() => null);
+        if (!r || !r.ok) toast((r && r.error) || "Could not download.", true);
         else if (r.opened) { if (!isSidebar) window.close(); }
         else toast("Downloading " + a.name);
       });
@@ -1100,6 +1071,18 @@ browser.storage.onChanged.addListener((changes, area) => {
   }
 });
 
+/* Installs from before 1.1.6 had access to a few abv.bg sites only, and
+   Firefox does not add new sites on update: without nm80.abv.bg the add-on
+   can't see your mailbox tab. Ask once, with Firefox's own prompt. */
+const ABV_ORIGINS = ["https://*.abv.bg/*"];
+async function refreshAccess() {
+  const ok = !browser.permissions || await browser.permissions.contains({ origins: ABV_ORIGINS }).catch(() => true);
+  $("access-note").hidden = ok;
+}
+$("access-allow").addEventListener("click", () => {
+  browser.permissions.request({ origins: ABV_ORIGINS }).catch(() => false).then(refreshAccess);
+});
+
 (async function init() {
   ui.opts = await MC.getOptions();
   applyLook();
@@ -1109,6 +1092,7 @@ browser.storage.onChanged.addListener((changes, area) => {
   await loadSnoozed();
   renderAll();
   refreshDnd();
+  refreshAccess();
   send({ type: "ack" }).catch(() => {});
   if (!ui.state || Date.now() - ui.state.checkedAt > 60000) checkNow();
   $("list").focus();

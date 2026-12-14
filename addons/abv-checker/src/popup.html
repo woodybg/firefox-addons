@@ -28,6 +28,7 @@
 
   <section id="pane-list" class="pane-list" aria-label="New mail">
     <div id="dnd-note" class="banner" hidden></div>
+    <div id="access-note" class="banner access-note" hidden><span>To open your emails, ABV Checker needs access to all of abv.bg (your mail server, e.g. nm80.abv.bg).</span><button type="button" id="access-allow" class="push primary">Allow</button></div>
     <main id="list" class="list" tabindex="-1"></main>
   </section>
 
@@ -56,18 +57,6 @@
   <div id="acct-menu" class="acct-menu" role="menu" aria-label="Accounts" hidden></div>
   <div id="menu" class="menu" role="menu" hidden></div>
   <div id="toast" class="toast" role="status" hidden><span id="toast-text"></span><button type="button" id="toast-undo" class="toast-undo" hidden>Undo</button></div>
-  <div id="host-ask" class="help" hidden>
-    <form class="help-card host-card" id="host-form" role="dialog" aria-labelledby="host-title">
-      <h2 id="host-title">Your ABV mailbox address</h2>
-      <p class="host-help">Open your mailbox on abv.bg once and copy the start of the address bar, for example <b>nm80.abv.bg</b>. You only do this once.</p>
-      <input type="text" id="host-input" maxlength="200" spellcheck="false" autocomplete="off" placeholder="nm80.abv.bg" aria-label="Mailbox address">
-      <p id="host-error" class="host-error" hidden>Type it like nm80 or nm80.abv.bg.</p>
-      <div class="host-actions">
-        <button type="button" id="host-cancel" class="push">Cancel</button>
-        <button type="submit" class="push primary">Open email</button>
-      </div>
-    </form>
-  </div>
   <div id="help" class="help" hidden>
     <div class="help-card" role="dialog" aria-label="Keyboard shortcuts">
       <h2>Keyboard shortcuts</h2>

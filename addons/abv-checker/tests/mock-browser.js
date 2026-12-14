@@ -79,6 +79,6 @@
       launchWebAuthFlow: async (o) => window.__authFlow(o)
     },
     cookies: { get: async (o) => { const v = (window.__cookies || {})[o.name]; return v ? { name: o.name, value: v } : null; } },
-    permissions: { contains: async () => true, request: async () => true }
+    permissions: { contains: async () => window.__granted !== false, request: async () => { window.__granted = true; return true; } }
   };
 })();

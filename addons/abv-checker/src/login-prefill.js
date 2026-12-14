@@ -2,7 +2,63 @@
 /* Runs only on ABV's sign-in pages (id.abv.bg, home.abv.bg). When you clicked
    an account in ABV Checker in the last two minutes, it types that account's
    address into the "username" box so Firefox's saved password for it can be
-   used. It never reads, writes or sees a password, and does nothing otherwise. */
+   used. It never reads, writes or sees a password, and does nothing otherwise.
+
+   Second job, on home.abv.bg only, and only in a tab ABV Checker opened to
+   show you an email: ABV's homepage says "Добре дошли", your address and a
+   НАПРЕД button that opens your mailbox. If the page shows that account's
+   address, it presses НАПРЕД once (found by its text only). Not found within
+   3 seconds: a small bar asks you to press it. Another address shown: it
+   presses nothing and says so. */
+(() => {
+  if (location.hostname !== "home.abv.bg" || !browser.runtime || !browser.runtime.sendMessage) return;
+  const WORD = "НАПРЕД";
+  const visible = (e) => !!(e.getClientRects().length && getComputedStyle(e).visibility !== "hidden");
+  const label = (e) => ((e.tagName === "INPUT" ? e.value : e.textContent) || "").trim().toUpperCase();
+  const findButton = () => [...document.querySelectorAll("button, input[type=submit], input[type=button], a, [role=button]")]
+    .find((e) => label(e) === WORD && visible(e)) || null;
+  const addresses = () => ((document.body && document.body.innerText) || "").toLowerCase().match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g) || [];
+  const bar = (text) => {
+    if (document.getElementById("abv-checker-bar")) return;
+    const b = document.createElement("div");
+    b.id = "abv-checker-bar";
+    b.setAttribute("role", "status");
+    b.textContent = text;
+    b.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#fff8e1;color:#3c3c3c;" +
+      "border-bottom:1px solid #f0d58c;font:13px/1.4 system-ui,sans-serif;padding:8px 16px;text-align:center";
+    (document.body || document.documentElement).append(b);
+  };
+  const ask = () => browser.runtime.sendMessage({ type: "abvHomePending" }).catch(() => null);
+  const report = (r) => browser.runtime.sendMessage(Object.assign({ type: "abvHomeReport" }, r)).catch(() => null);
+  const run = async () => {
+    let want = await ask();
+    if (!want) { await new Promise((r) => setTimeout(r, 400)); want = await ask(); }
+    if (!want || typeof want.email !== "string") return;
+    const email = want.email.toLowerCase();
+    const started = Date.now();
+    const look = () => {
+      /* ABV's sign-in form: the other job fills in the address; wait. */
+      if (document.getElementById("password")) { if (Date.now() - started < 3000) setTimeout(look, 150); return; }
+      const btn = findButton();
+      if (btn) {
+        const seen = addresses();
+        if (email && seen.length && !seen.includes(email)) {
+          report({ buttonFound: true, clicked: false, wrongProfile: true });
+          bar("ABV Checker: abv.bg is signed in to another profile. Use \"Влез с друг профил\" to sign in as " + want.email + ", then press НАПРЕД and your email will open.");
+          return;
+        }
+        report({ buttonFound: true, clicked: true });
+        btn.click();
+        return;
+      }
+      if (Date.now() - started < 3000) { setTimeout(look, 150); return; }
+      report({ buttonFound: false, clicked: false });
+      bar("ABV Checker: press НАПРЕД and your email will open.");
+    };
+    look();
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run, { once: true }); else run();
+})();
 (() => {
   const KEY = "abvLoginHint";
   let done = false;

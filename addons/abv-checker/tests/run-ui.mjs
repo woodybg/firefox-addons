@@ -216,26 +216,20 @@ for (const dark of [false, true]) {
   await sp.close();
 }
 
-// mail server unknown: the popup asks once, then opens the email
+// no access to all of abv.bg (old installs): one Allow bar in the popup
 {
-  const hp = await popupPage();
-  await hp.evaluate(() => { window.__askHost = true; window.__hostSet = false; window.__openCount = 0; });
-  await hp.click(".row >> nth=0");
-  await hp.waitForSelector("a.read-subject-link");
-  await hp.click("a.read-subject-link");
-  await hp.waitForTimeout(150);
-  check(await hp.isVisible("#host-ask") && await hp.evaluate(() => document.activeElement && document.activeElement.id === "host-input"), "server unknown: asks for the mailbox address, box focused");
-  await hp.screenshot({ path: out + "/popup-ask-host.png" });
-  await hp.fill("#host-input", "abv");
-  await hp.click("#host-form button[type=submit]");
-  await hp.waitForTimeout(100);
-  check(await hp.isVisible("#host-error") && await hp.isVisible("#host-ask"), "wrong address: says how to type it");
-  await hp.fill("#host-input", "nm80.abv.bg");
-  await hp.press("#host-input", "Enter");
-  await hp.waitForTimeout(150);
-  const o = await hp.evaluate(() => ({ n: window.__openCount, m: window.__opened, set: window.__sent.filter((x) => x.type === "abvSetMailHost").pop() }));
-  check(o.n === 2 && o.m.target.mid === "501" && o.set.email === "maria@abv.bg" && o.set.host === "nm80.abv.bg", "address saved, then that email opens");
-  await hp.close();
+  const ap = await browser.newPage({ viewport: { width: 720, height: 560 } });
+  await ap.addInitScript({ path: "mock-browser.js" });
+  await ap.addInitScript({ path: "fake-bg.js" });
+  await ap.addInitScript(`window.__granted = false;`);
+  await ap.goto("file://" + process.cwd() + "/../src/popup.html");
+  await ap.waitForTimeout(500);
+  check(await ap.isVisible("#access-note") && /access to all of abv\.bg/.test(await ap.locator("#access-note").textContent()), "no abv.bg access: popup shows one Allow bar");
+  await ap.screenshot({ path: out + "/popup-access.png" });
+  await ap.click("#access-allow");
+  await ap.waitForTimeout(150);
+  check(await ap.isHidden("#access-note"), "after Allow: bar gone");
+  await ap.close();
 }
 
 // ABV gave a count but no readable list: say so, with Open mailbox
@@ -325,6 +319,47 @@ for (const w of [900, 1300]) {
   await op.close();
 }
 check(settingsErrors.length === 0, "no script errors on the settings page: " + settingsErrors.join(" | "));
+
+// ABV's homepage (structure from a real screenshot, markup made up): НАПРЕД
+{
+  const fs = await import("node:fs");
+  const SRC = fs.readFileSync("../src/login-prefill.js", "utf8");
+  /* a dead proxy, so Chromium's own early connections never leave the machine */
+  const homeCtx = await browser.newContext({ proxy: { server: "http://127.0.0.1:9" } });
+  const home = async (button, opts = {}) => {
+    const hp = await homeCtx.newPage();
+    const errs = [];
+    hp.on("pageerror", (e) => errs.push(e.message));
+    await hp.route("https://home.abv.bg/**", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body:
+      `<!doctype html><meta charset="utf-8"><div class="welcome"><h2>Добре дошли, Тест!</h2><div>${opts.shown || "me@abv.bg"}</div>
+       <p>Имате 34 непрочетени писма</p>${button}<a href="#other">Влез с друг профил</a></div>` }));
+    await hp.addInitScript(`window.__msgs = []; window.browser = { runtime: { sendMessage: async (m) => { window.__msgs.push(m);
+      return m.type === "abvHomePending" ? ${opts.pending === false ? "null" : '{ email: "me@abv.bg" }'} : true; } },
+      storage: { local: { get: async () => ({}), remove: async () => {} } } };`);
+    await hp.goto("https://home.abv.bg/");
+    await hp.evaluate(() => { window.__clicks = 0; document.addEventListener("click", (e) => { if (/напред/i.test(e.target.textContent || e.target.value || "")) window.__clicks++; }, true); });
+    await hp.addScriptTag({ content: SRC });
+    await hp.waitForTimeout(opts.wait || 500);
+    const out = await hp.evaluate(() => ({ clicks: window.__clicks, msgs: window.__msgs, bar: (document.getElementById("abv-checker-bar") || {}).textContent || "" }));
+    out.errs = errs;
+    if (opts.shot) await hp.screenshot({ path: out + "/" + opts.shot });
+    await hp.close();
+    return out;
+  };
+  let h = await home(`<button type="button">НАПРЕД</button>`);
+  check(h.clicks === 1 && h.msgs.some((m) => m.type === "abvHomeReport" && m.buttonFound && m.clicked) && !h.bar && !h.errs.length, "homepage <button>НАПРЕД</button>: pressed once");
+  h = await home(`<form onsubmit="return false"><input type="submit" value="Напред"></form>`);
+  check(h.clicks === 1 && !h.bar, "homepage <input type=submit value=Напред>: pressed once");
+  h = await home(`<button type="button">НАПРЕД</button>`, { pending: false });
+  check(h.clicks === 0 && !h.bar && !h.msgs.some((m) => m.type === "abvHomeReport"), "homepage not opened by the add-on: nothing pressed, nothing shown");
+  h = await home(`<button type="button">НАПРЕД</button>`, { shown: "other@abv.bg" });
+  check(h.clicks === 0 && /another profile/.test(h.bar) && h.msgs.some((m) => m.wrongProfile), "another profile shown: nothing pressed, says so");
+  h = await home(`<span class="go">НАПРЕД</span>`, { wait: 3600 });
+  check(h.clicks === 0 && /press НАПРЕД and your email will open/.test(h.bar) && h.msgs.some((m) => m.type === "abvHomeReport" && !m.buttonFound), "button not found in 3 s: one small bar asks you to press it");
+  h = await home(`<button type="button" style="display:none">НАПРЕД</button>`, { wait: 3600 });
+  check(h.clicks === 0, "hidden button never pressed");
+  await homeCtx.close();
+}
 await browser.close();
 let fail = 0;
 for (const [okk, n] of results) { if (!okk) fail++; console.log((okk ? "PASS " : "FAIL ") + n); }
