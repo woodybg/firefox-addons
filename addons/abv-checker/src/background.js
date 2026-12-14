@@ -426,6 +426,20 @@ if (browser.tabs.onUpdated) {
 if (browser.tabs.onRemoved) browser.tabs.onRemoved.addListener((tabId) => { setPending(tabId, null); });
 learnFromOpenTabs();
 
+/* Access to all of abv.bg given from a click in the popup (which Firefox
+   may have closed while asking): open what was clicked, once, if still fresh. */
+async function openAfterAccess() {
+  if (!(await browser.permissions.contains({ origins: ["https://*.abv.bg/*"] }).catch(() => false))) return false;
+  const want = await sessionGet("abvOpenAfterAccess", null);
+  await browser.storage.session.remove("abvOpenAfterAccess");
+  await learnFromOpenTabs();
+  if (!want || !(want.until > Date.now())) return false;
+  await openAccount(MC.cleanEmail(want.email), want.background === true,
+    want.target && typeof want.target === "object" ? { fid: want.target.fid, mid: want.target.mid } : null);
+  return true;
+}
+if (browser.permissions && browser.permissions.onAdded) browser.permissions.onAdded.addListener(() => { openAfterAccess(); });
+
 /* The open webmail tab on this server, if any. */
 async function openMailTab(host) {
   if (!Abv.isMailHost(host)) return null;

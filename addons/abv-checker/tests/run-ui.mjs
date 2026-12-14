@@ -224,8 +224,24 @@ for (const dark of [false, true]) {
   await ap.addInitScript(`window.__granted = false;`);
   await ap.goto("file://" + process.cwd() + "/../src/popup.html");
   await ap.waitForTimeout(500);
-  check(await ap.isVisible("#access-note") && /access to all of abv\.bg/.test(await ap.locator("#access-note").textContent()), "no abv.bg access: popup shows one Allow bar");
+  check(await ap.isVisible("#access-note") && /Allow ABV Checker to see abv\.bg tabs/.test(await ap.locator("#access-note").textContent()), "no abv.bg access: popup shows one Allow bar");
   await ap.screenshot({ path: out + "/popup-access.png" });
+  /* a click on an email asks for access first; refused: opens as usual */
+  await ap.evaluate(() => { window.__denyAccess = true; window.__opened = null; });
+  await ap.click(".row >> nth=0");
+  await ap.waitForSelector("a.read-subject-link");
+  await ap.click("a.read-subject-link");
+  await ap.waitForTimeout(200);
+  let st = await ap.evaluate(async () => ({ o: window.__opened, after: (await browser.storage.session.get("abvOpenAfterAccess")).abvOpenAfterAccess }));
+  check(st.o && st.o.target.mid === "501" && !st.after, "access refused: the email opens as usual");
+  /* given: the background opens it (kept for 2 minutes), the popup sends nothing twice */
+  await ap.evaluate(() => { window.__denyAccess = false; window.__opened = null; window.__granted = false; ui.access = false; });
+  await ap.click("a.read-subject-link");
+  await ap.waitForTimeout(200);
+  st = await ap.evaluate(async () => ({ o: window.__opened, after: (await browser.storage.session.get("abvOpenAfterAccess")).abvOpenAfterAccess }));
+  check(!st.o && st.after && st.after.target.mid === "501" && st.after.email === "maria@abv.bg" && st.after.until - Date.now() <= 120000, "access given: the open is kept for the background, not sent twice");
+  await ap.reload();
+  await ap.waitForTimeout(500);
   await ap.click("#access-allow");
   await ap.waitForTimeout(150);
   check(await ap.isHidden("#access-note"), "after Allow: bar gone");
@@ -354,7 +370,9 @@ check(settingsErrors.length === 0, "no script errors on the settings page: " + s
   check(h.clicks === 0 && !h.bar && !h.msgs.some((m) => m.type === "abvHomeReport"), "homepage not opened by the add-on: nothing pressed, nothing shown");
   h = await home(`<button type="button">НАПРЕД</button>`, { shown: "other@abv.bg" });
   check(h.clicks === 0 && /another profile/.test(h.bar) && h.msgs.some((m) => m.wrongProfile), "another profile shown: nothing pressed, says so");
-  h = await home(`<span class="go">НАПРЕД</span>`, { wait: 3600 });
+  h = await home(`<div class="x"><span>Напред</span></div>`);
+  check(h.clicks === 1 && !h.bar, "homepage <div><span>Напред</span></div>: the span is pressed once");
+  h = await home(`<button type="button"><img alt="НАПРЕД"></button>`, { wait: 3600 });
   check(h.clicks === 0 && /press НАПРЕД and your email will open/.test(h.bar) && h.msgs.some((m) => m.type === "abvHomeReport" && !m.buttonFound), "button not found in 3 s: one small bar asks you to press it");
   h = await home(`<button type="button" style="display:none">НАПРЕД</button>`, { wait: 3600 });
   check(h.clicks === 0, "hidden button never pressed");

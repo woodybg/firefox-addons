@@ -199,6 +199,28 @@ async function t_open() {
   await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "508" } });
   eq(L.tabsCreated.map((t) => t.url), ["https://home.abv.bg/"], "other account signed in: homepage, never a sign-out");
 
+  /* access to all of abv.bg given from a popup click: the background opens it once */
+  window.__cookies = { _abv_home_auth_access: jwt("me@abv.bg", Date.now() / 1000 + 3600) };
+  await browser.storage.local.set({ abvMailHosts: { "me@abv.bg": "nm80.abv.bg" } });
+  window.__tabs = [{ id: 7, windowId: 1, active: false, url: "https://nm80.abv.bg/Mail.html" }];
+  await browser.storage.session.set({ abvOpenAfterAccess: { email: "me@abv.bg", background: false, target: { fid: "10", mid: "509" }, until: Date.now() + 60000 } });
+  L.tabsUpdated = []; L.tabsCreated = [];
+  window.__granted = false;
+  await browser.permissions.request({ origins: ["https://*.abv.bg/*"] });
+  await tick();
+  ok(L.tabsUpdated[0] && L.tabsUpdated[0][1].url === "https://nm80.abv.bg/Mail.html#message:fid/10:mid/509" && !L.tabsCreated.length, "access given (popup closed): the clicked email opens");
+  ok(!(await browser.storage.session.get("abvOpenAfterAccess")).abvOpenAfterAccess, "only once");
+  L.tabsUpdated = [];
+  ok(!(await openAfterAccess()) && !L.tabsUpdated.length, "nothing stored: nothing opens");
+  await browser.storage.session.set({ abvOpenAfterAccess: { email: "me@abv.bg", target: { fid: "10", mid: "510" }, until: Date.now() - 1 } });
+  ok(!(await openAfterAccess()) && !L.tabsUpdated.length, "older than 2 minutes: dropped");
+  window.__granted = false;
+  await browser.storage.session.set({ abvOpenAfterAccess: { email: "me@abv.bg", target: { fid: "10", mid: "511" }, until: Date.now() + 60000 } });
+  ok(!(await openAfterAccess()) && !L.tabsUpdated.length, "access refused: the background opens nothing (the popup does)");
+  window.__granted = true;
+  window.__tabs = [];
+  await browser.storage.session.remove("abvOpenAfterAccess");
+
   /* learning from webmail tabs outside a pending open */
   window.__cookies = {};
   await browser.storage.session.remove("abvPendingOpen");

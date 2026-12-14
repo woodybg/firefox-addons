@@ -15,8 +15,15 @@
   const WORD = "НАПРЕД";
   const visible = (e) => !!(e.getClientRects().length && getComputedStyle(e).visibility !== "hidden");
   const label = (e) => ((e.tagName === "INPUT" ? e.value : e.textContent) || "").trim().toUpperCase();
-  const findButton = () => [...document.querySelectorAll("button, input[type=submit], input[type=button], a, [role=button]")]
-    .find((e) => label(e) === WORD && visible(e)) || null;
+  /* First a real button or link; else the deepest visible element whose
+     own text is НАПРЕД (markup of ABV's page not known in detail). */
+  const findButton = () => {
+    const first = [...document.querySelectorAll("button, input[type=submit], input[type=button], a, [role=button]")]
+      .find((e) => label(e) === WORD && visible(e));
+    if (first) return first;
+    const all = [...document.querySelectorAll("body *")].filter((e) => !/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(e.tagName) && (e.textContent || "").trim().toUpperCase() === WORD);
+    return all.find((e) => visible(e) && !all.some((d) => d !== e && e.contains(d))) || null;
+  };
   const addresses = () => ((document.body && document.body.innerText) || "").toLowerCase().match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g) || [];
   const bar = (text) => {
     if (document.getElementById("abv-checker-bar")) return;
