@@ -28,7 +28,7 @@
   const BASE = "moz-extension://test-uuid/";
   window.__log = log;
   window.browser = {
-    storage: { local: area("local"), session: area("session"), onChanged: { addListener: (f) => storageListeners.push(f) } },
+    storage: { local: area("local"), session: area("session"), sync: area("sync"), onChanged: { addListener: (f) => storageListeners.push(f) } },
     runtime: {
       id: "mail-checker-abv-gmail@local.example",
       getURL: (p) => BASE + p,

@@ -47,6 +47,8 @@ async function loadOptions() {
   showTheme();
   for (const node of document.querySelectorAll("[data-opt]")) writeInput(node, opts[node.dataset.opt]);
   $("client-id").value = opts.apiClientId;
+  const { clientIdFromSync } = await browser.storage.local.get("clientIdFromSync");
+  $("client-synced").hidden = !(clientIdFromSync && opts.apiClientId);
   renderDays();
   $("custom-row").hidden = opts.sound !== "custom";
 }
@@ -328,6 +330,7 @@ $("client-id").addEventListener("change", async () => {
     return;
   }
   await save({ apiClientId: v });
+  $("client-synced").hidden = true;
   setMsg("client-msg", v ? "Saved." : "", "ok");
 });
 

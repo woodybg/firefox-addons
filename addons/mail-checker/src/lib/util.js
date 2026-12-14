@@ -3,7 +3,7 @@
 
 const MC = {};
 
-MC.VERSION = "2.2.8";
+MC.VERSION = "2.2.9";
 
 MC.DEFAULT_OPTIONS = Object.freeze({
   /* checking */
@@ -278,14 +278,51 @@ MC.cleanClientId = function (v) {
   return /^[0-9]{6,30}-[a-z0-9]{10,64}\.apps\.googleusercontent\.com$/.test(s) ? s : "";
 };
 
+/* Firefox Sync carries ONLY the Google Client ID (key "syncClientId"), so another
+   device needs just "Sign in with Google". Tokens, accounts and addresses never go there. */
+MC.SYNC_KEY = "syncClientId";
+
+MC.readSyncedClientId = async function () {
+  try {
+    const r = await browser.storage.sync.get(MC.SYNC_KEY);
+    return MC.cleanClientId(r[MC.SYNC_KEY]);
+  } catch (e) { return ""; }
+};
+
+MC.writeSyncedClientId = async function (id) {
+  try {
+    const v = MC.cleanClientId(id);
+    if (v) await browser.storage.sync.set({ [MC.SYNC_KEY]: v });
+    else await browser.storage.sync.remove(MC.SYNC_KEY);
+  } catch (e) { /* Sync off or unavailable: the local copy still works. */ }
+};
+
+/* Copies a synced Client ID into local options when local has none. Returns true if copied. */
+MC.adoptSyncedClientId = async function (synced) {
+  const id = MC.cleanClientId(synced === undefined ? await MC.readSyncedClientId() : synced);
+  if (!id) return false;
+  const { options } = await browser.storage.local.get("options");
+  const cur = MC.normalizeOptions(options);
+  if (cur.apiClientId) return false;
+  cur.apiClientId = id;
+  await browser.storage.local.set({ options: cur, clientIdFromSync: true });
+  return true;
+};
+
 MC.getOptions = async function () {
   const { options } = await browser.storage.local.get("options");
-  return MC.normalizeOptions(options);
+  const o = MC.normalizeOptions(options);
+  if (!o.apiClientId && (await MC.adoptSyncedClientId())) return MC.getOptions();
+  return o;
 };
 
 MC.setOptions = async function (patch) {
-  const cur = await MC.getOptions();
-  await browser.storage.local.set({ options: MC.normalizeOptions(Object.assign(cur, patch)) });
+  const idChanged = patch && "apiClientId" in patch;
+  /* Sync first, so clearing cannot be undone by re-adopting the old synced value. */
+  if (idChanged) await MC.writeSyncedClientId(patch.apiClientId);
+  const { options } = await browser.storage.local.get("options");
+  await browser.storage.local.set({ options: MC.normalizeOptions(Object.assign(MC.normalizeOptions(options), patch)) });
+  if (idChanged) await browser.storage.local.remove("clientIdFromSync");
 };
 
 MC.labelsFor = function (opts, email) {
