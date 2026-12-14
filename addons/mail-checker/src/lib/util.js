@@ -3,7 +3,7 @@
 
 const MC = {};
 
-MC.VERSION = "2.2.9";
+MC.VERSION = "2.2.10";
 
 MC.DEFAULT_OPTIONS = Object.freeze({
   /* checking */
@@ -306,6 +306,15 @@ MC.adoptSyncedClientId = async function (synced) {
   if (cur.apiClientId) return false;
   cur.apiClientId = id;
   await browser.storage.local.set({ options: cur, clientIdFromSync: true });
+  return true;
+};
+
+/* Sends a Client ID saved before 2.2.9 up to Sync when Sync has none. Returns true if sent. */
+MC.shareClientIdToSync = async function () {
+  const { options } = await browser.storage.local.get("options");
+  const id = MC.normalizeOptions(options).apiClientId;
+  if (!id || (await MC.readSyncedClientId())) return false;
+  await MC.writeSyncedClientId(id);
   return true;
 };
 

@@ -584,6 +584,7 @@ browser.alarms.onAlarm.addListener(async (a) => {
 
 async function start() {
   buildMenus();
+  MC.shareClientIdToSync().catch(() => {});
   await schedule();
   await scheduleSnooze();
   checkAll();

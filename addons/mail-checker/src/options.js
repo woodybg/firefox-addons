@@ -44,6 +44,7 @@ function showTheme() {
 
 async function loadOptions() {
   opts = await MC.getOptions();
+  MC.shareClientIdToSync().catch(() => {});
   showTheme();
   for (const node of document.querySelectorAll("[data-opt]")) writeInput(node, opts[node.dataset.opt]);
   $("client-id").value = opts.apiClientId;

@@ -479,6 +479,15 @@ async function t_sync() {
   eq((await MC.getOptions()).apiClientId, "", "sync: clearing empties local");
   eq(await S.get(null), {}, "sync: clearing empties sync");
   await resetAll();
+  await L.set({ options: MC.normalizeOptions({ apiClientId: A }) });
+  eq(await MC.shareClientIdToSync(), true, "sync: older saved Client ID sent up when sync is empty");
+  eq(await S.get(null), { syncClientId: A }, "sync: only the Client ID sent up");
+  await S.set({ syncClientId: B });
+  eq(await MC.shareClientIdToSync(), false, "sync: existing synced Client ID not overwritten");
+  await resetAll();
+  eq(await MC.shareClientIdToSync(), false, "sync: nothing sent when no Client ID");
+  eq(await S.get(null), {}, "sync: sync stays empty without a Client ID");
+  await resetAll();
   await L.set(saved);
 }
 
