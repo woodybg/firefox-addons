@@ -20,7 +20,9 @@ const ui = {
   shownIndex: -1,        /* which message of the thread is shown */
   loadImages: false,
   mode: "list",          /* list | read | compose */
-  undo: null             /* { run } for the toast's Undo button */
+  undo: null,            /* { run } for the toast's Undo button */
+  folded: new Set(),     /* account ids whose mail is hidden in All accounts (storage.local foldedAccounts) */
+  acctAnchor: null       /* account bar button the account menu was opened from, if any */
 };
 
 const LABEL_NAMES = { inbox: "Inbox", primary: "Primary", important: "Important", starred: "Starred" };
@@ -129,6 +131,22 @@ function matches(m) {
 }
 
 /* Flat list of the rows on screen, in order, for keyboard moves. */
+/* In All accounts a mailbox can be folded down to its bar, like a mailbox section in Apple Mail.
+   A search shows matches in folded mailboxes too, so nothing is hidden from it. */
+function isFolded(acc) {
+  return !ui.view.accountId && !ui.query && ui.folded.has(acc.id);
+}
+
+function toggleFold(acc) {
+  if (ui.folded.has(acc.id)) ui.folded.delete(acc.id); else ui.folded.add(acc.id);
+  browser.storage.local.set({ foldedAccounts: [...ui.folded] }).catch(() => {});
+  const keep = visibleRows().some((r) => r.m.key === ui.selected);
+  if (!keep) ui.selected = "";
+  renderList();
+  const btn = document.querySelector(`.account[data-acc="${CSS.escape(acc.id)}"] .fold`);
+  if (btn) btn.focus();
+}
+
 function visibleRows() {
   const out = [];
   if (ui.view.accountId === "snoozed") {
@@ -139,7 +157,7 @@ function visibleRows() {
     return out;
   }
   for (const acc of shownAccounts()) {
-    if (acc.service !== "gmail" || acc.error) continue;
+    if (acc.service !== "gmail" || acc.error || isFolded(acc)) continue;
     for (const m of acc.messages || []) if (matches(m)) out.push({ acc, m });
   }
   return out;
@@ -224,12 +242,20 @@ function realAccounts() {
   return allAccounts().filter((a) => a.id !== "gmail:signed-out");
 }
 
-/* Google-style account switcher under the round picture. */
-function openAccountMenu() {
+/* Google-style account switcher under the round picture. With an anchor (the "address (count)"
+   button on an account bar) the same list opens under that button, without the big current card. */
+function openAccountMenu(anchor) {
   const menu = $("acct-menu");
-  if (!menu.hidden) { closeAccountMenu(); return; }
+  if (!menu.hidden) {
+    const same = (ui.acctAnchor || null) === (anchor || null);
+    closeAccountMenu();
+    if (same) return;
+  }
   hideMenu();
   menu.replaceChildren();
+  ui.acctAnchor = anchor || null;
+  menu.classList.toggle("anchored", !!anchor);
+  menu.style.left = menu.style.top = menu.style.right = "";
   const acc = currentViewAccount();
   const accs = realAccounts();
   const total = accs.reduce((a, x) => a + (x.error ? 0 : x.unread || 0), 0);
@@ -247,7 +273,7 @@ function openAccountMenu() {
     cur.append(big, el("div", "am-email", ui.view.accountId === "snoozed" ? "Snoozed" : "All accounts"),
       el("div", "am-sub", `${total} unread in ${accs.length} account${accs.length === 1 ? "" : "s"}`));
   }
-  menu.append(cur);
+  if (!anchor) menu.append(cur);
 
   const list = el("div", "am-list");
   const item = (pic, name, kind, count, current, run, cls) => {
@@ -283,11 +309,29 @@ function openAccountMenu() {
   item(gear, "Manage accounts in Settings", "", "", false, openSettings, "icon-item");
   menu.append(list);
   menu.hidden = false;
+  if (anchor) {
+    const r = anchor.getBoundingClientRect();
+    const w = menu.offsetWidth;
+    const h = menu.offsetHeight;
+    menu.style.right = "auto";
+    menu.style.left = Math.max(6, Math.min(window.innerWidth - w - 6, r.left)) + "px";
+    menu.style.top = (r.bottom + 4 + h > window.innerHeight - 6 ? Math.max(6, r.top - h - 4) : r.bottom + 4) + "px";
+    anchor.setAttribute("aria-expanded", "true");
+  } else $("btn-account").setAttribute("aria-expanded", "true");
   const first = menu.querySelector(".am-item.current") || menu.querySelector("button");
   if (first) first.focus();
 }
 
-function closeAccountMenu() { $("acct-menu").hidden = true; }
+function closeAccountMenu() {
+  $("acct-menu").hidden = true;
+  $("btn-account").setAttribute("aria-expanded", "false");
+  if (ui.acctAnchor) ui.acctAnchor.setAttribute("aria-expanded", "false");
+}
+
+/* Where focus goes back to when the account menu closes with Escape. */
+function accountMenuOpener() {
+  return ui.acctAnchor && ui.acctAnchor.isConnected ? ui.acctAnchor : $("btn-account");
+}
 
 function labelMenuItems() {
   const acc = currentViewAccount();
@@ -319,7 +363,7 @@ async function switchView(accountId, label) {
   if (ui.mode !== "list") closeReader(true);
   const acc = accById(accountId);
   if (acc) browser.storage.local.set({ lastAccount: acc.id }).catch(() => {});
-  else if (!accountId) browser.storage.local.set({ lastAccount: "" }).catch(() => {});
+  else if (!accountId) browser.storage.local.set({ lastAccount: ALL_VIEW }).catch(() => {});
   if (accountId === "snoozed") await loadSnoozed();
   renderAll();
   if (label) {
@@ -342,10 +386,13 @@ async function loadSnoozed() {
   ui.snoozed = Array.isArray(list) ? list : [];
 }
 
+/* lastAccount value saved when All accounts was the last view picked. */
+const ALL_VIEW = "*all";
+
 /* Which mailbox to show when the popup opens. */
 function pickStartView(lastAccount) {
   const accs = realAccounts();
-  if (ui.opts.popupView === "all" || !accs.length) return "";
+  if (ui.opts.popupView === "all" || lastAccount === ALL_VIEW || !accs.length) return "";
   const last = accs.find((a) => a.id === lastAccount);
   if (last) return last.id;
   const withMail = accs.find((a) => !a.error && a.unread > 0);
@@ -384,9 +431,12 @@ function renderList() {
 
   for (const acc of accs) {
     const section = el("section", "account");
-    section.append(accountHead(acc));
+    section.dataset.acc = acc.id;
+    section.append(accountHead(acc, many));
 
-    if (acc.error) {
+    if (isFolded(acc)) {
+      section.classList.add("folded");
+    } else if (acc.error) {
       const note = el("div", "note error", acc.error + " ");
       if (acc.service === "abv" || acc.needsSignIn) {
         const fix = el("button", "link", "Sign in again");
@@ -422,14 +472,34 @@ function renderList() {
 }
 
 /* The bar above each account's mail: picture, "address (count)" and its tools. */
-function accountHead(acc) {
+function accountHead(acc, many) {
   const head = el("div", "account-head");
+  if (many) {
+    const open = !isFolded(acc);
+    const fold = el("button", "fold" + (open ? "" : " closed"));
+    fold.type = "button";
+    fold.title = open ? "Hide emails" : "Show emails";
+    fold.setAttribute("aria-label", (open ? "Hide emails of " : "Show emails of ") + acc.email);
+    fold.setAttribute("aria-expanded", String(open));
+    fold.append(el("i", "i-chevron"));
+    fold.addEventListener("click", (ev) => { ev.stopPropagation(); toggleFold(acc); });
+    head.append(fold);
+  }
   const title = el("button", "account-title");
   title.type = "button";
-  title.title = acc.service === "abv" ? "Open ABV mail" : "Open this inbox in Gmail";
   title.append(el("span", "account-name", acc.email));
   if (!acc.error) title.append(el("span", "account-count", `(${acc.unread || 0})`));
-  title.addEventListener("click", () => openUrl(acc.inboxUrl));
+  if (realAccounts().length > 1) {
+    /* Gmail-style: the address on the bar is the account switcher. */
+    title.title = "Switch account";
+    title.setAttribute("aria-haspopup", "menu");
+    title.setAttribute("aria-expanded", "false");
+    title.append(el("i", "i-chevron"));
+    title.addEventListener("click", (ev) => { ev.stopPropagation(); openAccountMenu(title); });
+  } else {
+    title.title = acc.service === "abv" ? "Open ABV mail" : "Open this inbox in Gmail";
+    title.addEventListener("click", () => openUrl(acc.inboxUrl));
+  }
   head.append(accountAvatar(acc), title);
   if (acc.service === "abv") head.append(el("span", "account-label", "ABV.bg"));
   if (acc.service === "gmail" && !acc.error) {
@@ -548,7 +618,8 @@ function hideMenu() { $("menu").hidden = true; }
 
 document.addEventListener("click", (ev) => {
   if (!$("menu").hidden && !$("menu").contains(ev.target)) hideMenu();
-  if (!$("acct-menu").hidden && !$("acct-menu").contains(ev.target) && !$("btn-account").contains(ev.target)) closeAccountMenu();
+  if (!$("acct-menu").hidden && !$("acct-menu").contains(ev.target) && !$("btn-account").contains(ev.target)
+    && !(ui.acctAnchor && ui.acctAnchor.contains(ev.target))) closeAccountMenu();
 }, true);
 
 function openSearch() {
@@ -596,7 +667,7 @@ function viewMenu(anchor) {
     { label: "Show previews", checked: o.showSnippet, run: () => set({ showSnippet: !o.showSnippet }) },
     "-",
     { head: "When the popup opens" },
-    { label: "Show one account", checked: o.popupView === "single", run: () => set({ popupView: "single" }) },
+    { label: "Show one account", checked: o.popupView === "single", run: () => { set({ popupView: "single" }); if (!ui.view.accountId) switchView(pickStartView(""), ""); } },
     { label: "Show all accounts together", checked: o.popupView === "all", run: () => { set({ popupView: "all" }); switchView("", ""); } },
     "-",
     { head: "Appearance" },
@@ -1378,7 +1449,7 @@ document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") {
     if (!$("help").hidden) { $("help").hidden = true; return; }
     if (!$("menu").hidden) { hideMenu(); return; }
-    if (!$("acct-menu").hidden) { closeAccountMenu(); $("btn-account").focus(); return; }
+    if (!$("acct-menu").hidden) { const back = accountMenuOpener(); closeAccountMenu(); back.focus(); return; }
     send({ type: "stopSpeaking" }).catch(() => {});
     if (typing && ev.target.id === "search") { closeSearch(); $("list").focus(); return; }
     if (typing && ev.target.id === "qr-text") { ev.target.blur(); return; }
@@ -1387,6 +1458,19 @@ document.addEventListener("keydown", (ev) => {
     return;
   }
   if (ev.target && ev.target.id === "btn-theme" && (ev.key === "Enter" || ev.key === " ")) return;
+  /* Inside an open menu: arrows move between items, Enter/Space press the item. */
+  const inMenu = ev.target && ev.target.closest && ev.target.closest("#menu, #acct-menu");
+  if (inMenu) {
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp" || ev.key === "Home" || ev.key === "End") {
+      const items = [...inMenu.querySelectorAll("button")];
+      const i = items.indexOf(ev.target);
+      const n = ev.key === "Home" ? 0 : ev.key === "End" ? items.length - 1
+        : (i + (ev.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      if (items[n]) items[n].focus();
+      ev.preventDefault();
+    }
+    if (ev.key === "Enter" || ev.key === " " || ev.key === "Tab" || ev.key.startsWith("Arrow")) return;
+  }
   if (typing || ev.ctrlKey || ev.metaKey || ev.altKey || ui.mode === "compose") return;
   if (!$("help").hidden) return;
   const t = target();
@@ -1456,6 +1540,8 @@ async function checkNow() {
 }
 
 $("btn-account").addEventListener("click", (ev) => { ev.stopPropagation(); openAccountMenu(); });
+$("btn-account").setAttribute("aria-haspopup", "menu");
+$("btn-account").setAttribute("aria-expanded", "false");
 $("btn-search").addEventListener("click", () => openSearch());
 $("btn-label").addEventListener("click", (ev) => showMenu(ev.currentTarget, labelMenuItems(), true));
 $("btn-refresh").addEventListener("click", checkNow);
@@ -1504,7 +1590,8 @@ browser.storage.onChanged.addListener((changes, area) => {
   ui.opts = await MC.getOptions();
   applyLook();
   ui.state = await send({ type: "getState" });
-  const { lastAccount } = await browser.storage.local.get("lastAccount").catch(() => ({}));
+  const { lastAccount, foldedAccounts } = await browser.storage.local.get(["lastAccount", "foldedAccounts"]).catch(() => ({}));
+  if (Array.isArray(foldedAccounts)) ui.folded = new Set(foldedAccounts.filter((x) => typeof x === "string"));
   ui.view = { accountId: pickStartView(typeof lastAccount === "string" ? lastAccount : ""), label: "" };
   await loadSnoozed();
   renderAll();

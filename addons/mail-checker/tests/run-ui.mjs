@@ -15,6 +15,7 @@ async function popupPage(opts, viewport) {
   await page.addInitScript({ path: "mock-browser.js" });
   await page.addInitScript({ path: "fake-bg.js" });
   if (opts && opts.options) await page.addInitScript(`browser.storage.local.set({ options: ${JSON.stringify(opts.options)} })`);
+  if (opts && opts.init) await page.addInitScript(opts.init);
   await page.goto("file://" + process.cwd() + "/../src/popup.html" + ((opts && opts.query) || ""));
   await page.waitForSelector(".row");
   page.__ext = ext;
@@ -196,6 +197,96 @@ await settle(p, 400);
 await p.screenshot({ path: out + "/11-sidebar-reading.png" });
 await p.close();
 
+// account switcher on the account bar (Gmail account header) and folding a mailbox in All accounts
+for (const dark of [false, true]) {
+  let sp = await popupPage({ dark });
+  const name = dark ? "dark" : "light";
+  const title = sp.locator(".account-head .account-title");
+  check((await title.getAttribute("aria-haspopup")) === "menu" && await title.locator(".i-chevron").count() === 1, "address on the account bar is a menu button with a chevron (" + name + ")");
+  await title.click();
+  await settle(sp, 300);
+  check(await sp.isVisible("#acct-menu") && (await title.getAttribute("aria-expanded")) === "true", "clicking the address opens the account list (" + name + ")");
+  check(await sp.locator("#acct-menu .am-current").count() === 0 && await sp.locator("#acct-menu .am-item", { hasText: "@" }).count() === 3, "the list has every account, no big card (" + name + ")");
+  const mb = await sp.locator("#acct-menu").boundingBox();
+  const tb = await title.boundingBox();
+  check(Math.abs(mb.x - tb.x) < 2 && mb.y >= tb.y + tb.height, "the list opens right under the address (" + name + ")");
+  await sp.screenshot({ path: out + "/switcher-dropdown-" + name + ".png" });
+  if (!dark) {
+    await sp.keyboard.press("ArrowDown");
+    check(await sp.evaluate(() => document.activeElement.textContent.includes("maria.work@gmail.com")), "arrow key moves to the next account");
+    await sp.keyboard.press("Escape");
+    await settle(sp, 100);
+    check(await sp.isHidden("#acct-menu") && await sp.evaluate(() => document.activeElement.classList.contains("account-title")), "Esc closes it and focus goes back to the address");
+    await title.click();
+    await settle(sp, 200);
+    await sp.mouse.click(300, 548);
+    await settle(sp, 100);
+    check(await sp.isHidden("#acct-menu"), "clicking outside closes it");
+    await title.click();
+    await settle(sp, 200);
+    await sp.keyboard.press("ArrowDown");
+    await sp.keyboard.press("Enter");
+    await settle(sp, 300);
+    check(await sp.isHidden("#acct-menu") && (await sp.textContent(".account-name")) === "maria.work@gmail.com" && await sp.locator(".row").count() === 2, "Enter on an account switches to that mailbox");
+    const la = await sp.evaluate(() => browser.storage.local.get("lastAccount"));
+    check(la.lastAccount === "gmail:maria.work@gmail.com", "account picked from the bar is remembered");
+    check(await sp.locator(".account-head .fold").count() === 0, "no fold arrow in one-mailbox view");
+    await sp.screenshot({ path: out + "/switcher-single-view.png" });
+    await sp.locator(".account-head .account-title").click();
+    await settle(sp, 200);
+    await sp.locator(".am-item", { hasText: "All accounts" }).click();
+    await settle(sp, 300);
+    check(await sp.locator(".account-head").count() === 3, "All accounts picked from the bar list");
+    // fold a mailbox
+    const firstFold = sp.locator(".account-head .fold >> nth=0");
+    check(await sp.locator(".account-head .fold").count() === 3 && (await firstFold.getAttribute("aria-expanded")) === "true" && (await firstFold.getAttribute("title")) === "Hide emails", "every bar in All accounts has a fold arrow");
+    await firstFold.click();
+    await settle(sp, 300);
+    check(await sp.locator(".row").count() === 2 && await sp.locator(".account.folded").count() === 1, "folding hides that mailbox's emails, the others move up");
+    check((await sp.getAttribute(".account-head .fold >> nth=0", "aria-expanded")) === "false" && (await sp.getAttribute(".account-head .fold >> nth=0", "title")) === "Show emails", "fold arrow says Show emails when folded");
+    check((await sp.textContent(".account.folded .account-count")) === "(14)", "a folded mailbox still shows its count");
+    const fs1 = await sp.evaluate(() => browser.storage.local.get("foldedAccounts"));
+    check(JSON.stringify(fs1.foldedAccounts) === '["gmail:maria.petrova@gmail.com"]', "folded mailbox is saved");
+    await sp.keyboard.press("g");
+    await settle(sp, 300);
+    check(await sp.locator(".account.folded").count() === 1, "a new check does not unfold it");
+    await sp.screenshot({ path: out + "/switcher-all-folded.png" });
+    const kept = await sp.evaluate(() => browser.storage.local.get(["foldedAccounts", "lastAccount"]));
+    await sp.close();
+    sp = await popupPage({ init: `browser.storage.local.set(${JSON.stringify(kept)})` });
+    await settle(sp, 300);
+    check(await sp.locator(".account.folded").count() === 1 && await sp.locator(".row").count() === 2, "folded mailbox and All accounts stay after reopening the popup");
+    await sp.keyboard.press("/");
+    await sp.keyboard.type("statement");
+    await settle(sp, 100);
+    check(await sp.locator(".row").count() === 1, "search still finds mail in a folded mailbox");
+    await sp.keyboard.press("Escape");
+    await settle(sp, 100);
+    await sp.locator(".account-head .fold >> nth=0").click();
+    await settle(sp, 300);
+    check(await sp.locator(".account.folded").count() === 0 && await sp.locator(".row").count() === 5, "unfolding shows the emails again");
+    const fs2 = await sp.evaluate(() => browser.storage.local.get("foldedAccounts"));
+    check(Array.isArray(fs2.foldedAccounts) && fs2.foldedAccounts.length === 0, "unfold is saved");
+    await sp.keyboard.press("2");
+    await settle(sp, 200);
+    check((await sp.textContent(".account-name")) === "maria.work@gmail.com", "keys 1-9 still switch accounts");
+    await sp.click("#btn-account");
+    await settle(sp, 200);
+    check(await sp.isVisible("#acct-menu .am-current"), "round picture still opens the full account menu");
+  }
+  await sp.close();
+}
+{
+  const one = `(() => { const o = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => {
+    const r = await o(m); if ((m.type === "getState" || m.type === "check") && r && r.accounts) r.accounts = r.accounts.slice(0, 1); return r; }; })();`;
+  const sp = await popupPage({ init: one });
+  check(await sp.locator(".account-head .account-title .i-chevron").count() === 0 && (await sp.getAttribute(".account-head .account-title", "aria-haspopup")) === null, "with one account the bar has no chevron or menu");
+  await sp.click(".account-head .account-title");
+  await settle(sp, 200);
+  check(await sp.isHidden("#acct-menu"), "with one account clicking the address opens no menu");
+  await sp.close();
+}
+
 const OVERRIDE = () => { const o = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => {
   if (m.type === "apiList") return ["maria.petrova@gmail.com"]; if (m.type === "abvList") return ["maria@abv.bg"]; if (m.type === "apiRedirect") return "https://8f2c1d0e9a.extensions.allizom.org/"; return o(m); }; };
 const COLOR = "#8a4bd6";
@@ -376,6 +467,15 @@ let op = await settingsPage(false);
 check(JSON.stringify(await op.locator(".side button").allTextContents()) === JSON.stringify(CATS), "sidebar categories in order");
 check(await op.locator("section[data-section]:visible").count() === 1 && await op.isVisible("[data-section=accounts]"), "opens on Accounts only");
 check(await op.locator("details:not([open])").count() === await op.locator("details").count(), "Learn more and Advanced start closed");
+{
+  const before = await op.inputValue("#client-id");
+  const SID = "123456-abcdefghijkl.apps.googleusercontent.com";
+  await op.evaluate(async (id) => { await browser.storage.sync.set({ syncClientId: id }); await MC.adoptSyncedClientId(id); }, SID);
+  await op.waitForTimeout(200);
+  check(before === "" && await op.inputValue("#client-id") === SID && (await op.getAttribute("#client-synced", "hidden")) === null, "Client ID arriving from Sync shows in open Settings");
+  await op.evaluate(async () => { await MC.setOptions({ apiClientId: "" }); });
+  await op.reload(); await op.waitForTimeout(600);
+}
 check(await op.locator("main p.help, main span.help").evaluateAll((ns) => ns.every((n) => n.textContent.trim().split(/\s+/).length <= 12)), "help lines are 12 words or fewer");
 check(await op.locator(".lbl > span:first-child, .lbl > b").evaluateAll((ns) => ns.every((n) => n.textContent.trim().split(/\s+/).length <= 6)), "labels are short");
 check(await op.locator("#abv-list .acct-row").count() >= 1 && await op.locator("#abv-list .acct-row .dot").count() >= 1, "accounts listed with colour dot");

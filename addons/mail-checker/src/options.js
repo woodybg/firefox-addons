@@ -335,6 +335,17 @@ $("client-id").addEventListener("change", async () => {
   setMsg("client-msg", v ? "Saved." : "", "ok");
 });
 
+/* A Client ID can arrive from Firefox Sync while this page is open: show it without a reload. */
+browser.storage.onChanged.addListener(async (changes, area) => {
+  if (area !== "local" || !changes.options) return;
+  const id = MC.cleanClientId((changes.options.newValue || {}).apiClientId);
+  if (id === opts.apiClientId) return;
+  opts = await MC.getOptions();
+  if (document.activeElement !== $("client-id")) $("client-id").value = opts.apiClientId;
+  const { clientIdFromSync } = await browser.storage.local.get("clientIdFromSync");
+  $("client-synced").hidden = !(clientIdFromSync && opts.apiClientId);
+});
+
 $("api-add").addEventListener("click", async () => {
   if (!opts.apiClientId) { setMsg("api-msg", "Paste your Client ID first.", "error"); return; }
   $("api-add").disabled = true;
