@@ -3,7 +3,7 @@
 
 const MC = {};
 
-MC.VERSION = "1.1.10";
+MC.VERSION = "1.1.11";
 
 MC.DEFAULT_OPTIONS = Object.freeze({
   /* checking */

@@ -202,7 +202,7 @@ for (const dark of [false, true]) {
   let sp = await popupPage({ dark });
   const name = dark ? "dark" : "light";
   const title = sp.locator(".account-head .account-title");
-  check((await title.getAttribute("aria-haspopup")) === "menu" && await title.locator(".i-chevron").count() === 1, "address on the account bar is a menu button with a chevron (" + name + ")");
+  check((await title.getAttribute("aria-haspopup")) === "menu" && await title.locator(".i-select").count() === 1 && await title.locator(".i-chevron").count() === 0, "address on the account bar is a menu button with the up-down switch icon (" + name + ")");
   await title.click();
   await settle(sp, 300);
   check(await sp.isVisible("#acct-menu") && (await title.getAttribute("aria-expanded")) === "true", "clicking the address opens the account list (" + name + ")");
@@ -211,6 +211,15 @@ for (const dark of [false, true]) {
   const tb = await title.boundingBox();
   check(Math.abs(mb.x - tb.x) < 2 && mb.y >= tb.y + tb.height, "the list opens right under the address (" + name + ")");
   await sp.screenshot({ path: out + "/switcher-dropdown-" + name + ".png" });
+  if (dark) {
+    await sp.keyboard.press("Escape");
+    await sp.keyboard.press("0");
+    await settle(sp, 200);
+    await sp.locator(".account-head .fold >> nth=0").click();
+    await sp.mouse.move(360, 520);
+    await settle(sp, 300);
+    await sp.screenshot({ path: out + "/switcher-all-folded-dark.png" });
+  }
   if (!dark) {
     await sp.keyboard.press("ArrowDown");
     check(await sp.evaluate(() => document.activeElement.textContent.includes("maria.work@gmail.com")), "arrow key moves to the next account");
@@ -239,6 +248,7 @@ for (const dark of [false, true]) {
     check(await sp.locator(".account-head").count() === 3, "All accounts picked from the bar list");
     // fold a mailbox
     const firstFold = sp.locator(".account-head .fold >> nth=0");
+    check(await sp.locator(".account-head .fold .i-chevron").count() === 3 && await sp.locator(".account-head .fold .i-select").count() === 0, "fold uses the single arrow, not the switch icon");
     check(await sp.locator(".account-head .fold").count() === 3 && (await firstFold.getAttribute("aria-expanded")) === "true" && (await firstFold.getAttribute("title")) === "Hide emails", "every bar in All accounts has a fold arrow");
     await firstFold.click();
     await settle(sp, 300);
@@ -250,6 +260,8 @@ for (const dark of [false, true]) {
     await sp.keyboard.press("g");
     await settle(sp, 300);
     check(await sp.locator(".account.folded").count() === 1, "a new check does not unfold it");
+    await sp.mouse.move(360, 520);
+    await settle(sp, 200);
     await sp.screenshot({ path: out + "/switcher-all-folded.png" });
     const kept = await sp.evaluate(() => browser.storage.local.get(["foldedAccounts", "lastAccount"]));
     await sp.close();
@@ -280,7 +292,7 @@ for (const dark of [false, true]) {
   const one = `(() => { const o = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => {
     const r = await o(m); if ((m.type === "getState" || m.type === "check") && r && r.accounts) r.accounts = r.accounts.slice(0, 1); return r; }; })();`;
   const sp = await popupPage({ init: one });
-  check(await sp.locator(".account-head .account-title .i-chevron").count() === 0 && (await sp.getAttribute(".account-head .account-title", "aria-haspopup")) === null, "with one account the bar has no chevron or menu");
+  check(await sp.locator(".account-head .account-title .i-select").count() === 0 && (await sp.getAttribute(".account-head .account-title", "aria-haspopup")) === null, "with one account the bar has no chevron or menu");
   await sp.click(".account-head .account-title");
   await settle(sp, 200);
   check(await sp.isHidden("#acct-menu"), "with one account clicking the address opens no menu");

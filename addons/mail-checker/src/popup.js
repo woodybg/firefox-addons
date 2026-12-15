@@ -494,7 +494,7 @@ function accountHead(acc, many) {
     title.title = "Switch account";
     title.setAttribute("aria-haspopup", "menu");
     title.setAttribute("aria-expanded", "false");
-    title.append(el("i", "i-chevron"));
+    title.append(el("i", "i-select"));
     title.addEventListener("click", (ev) => { ev.stopPropagation(); openAccountMenu(title); });
   } else {
     title.title = acc.service === "abv" ? "Open ABV mail" : "Open this inbox in Gmail";
