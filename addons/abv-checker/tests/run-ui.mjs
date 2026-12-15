@@ -102,6 +102,21 @@ await p.waitForTimeout(100);
 check((await p.evaluate(() => window.__opened)).email === "maria@abv.bg", "reply opens that account on abv.bg");
 await p.close();
 
+// another ABV profile signed in on abv.bg: the popup says which address to sign in as
+p = await popupPage();
+await p.evaluate(() => { window.__signInAs = true; window.close = () => { window.__closed = true; }; });
+await p.keyboard.press("j");
+await p.keyboard.press("Enter");
+await p.waitForSelector("#reply-web");
+await p.click("#reply-web");
+await p.waitForTimeout(200);
+{
+  const t = await p.evaluate(() => ({ text: document.getElementById("toast-text").textContent, shown: !document.getElementById("toast").hidden, closed: !!window.__closed }));
+  check(t.shown && t.text === "Sign in to maria@abv.bg on abv.bg to open this email" && !t.closed, "other profile signed in: toast says which address to sign in as");
+  await p.screenshot({ path: out + "/signin-toast.png" });
+}
+await p.close();
+
 // 3. snooze and undo
 p = await popupPage();
 await p.hover(".row >> nth=0");
@@ -417,13 +432,14 @@ check(settingsErrors.length === 0, "no script errors on the settings page: " + s
     const hp = await homeCtx.newPage();
     const errs = [];
     hp.on("pageerror", (e) => errs.push(e.message));
-    await hp.route("https://home.abv.bg/**", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body:
+    await hp.route(/^https:\/\/(home|id)\.abv\.bg\//, (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body: opts.form ?
+      `<!doctype html><meta charset="utf-8"><form onsubmit="return false"><input id="username"><input id="password" type="password"><button>Вход</button></form>` :
       `<!doctype html><meta charset="utf-8"><div class="welcome"><h2>Добре дошли, Тест!</h2><div>${opts.shown || "me@abv.bg"}</div>
        <p>Имате 34 непрочетени писма</p>${button}<a href="#other">Влез с друг профил</a></div>` }));
     await hp.addInitScript(`window.__msgs = []; window.browser = { runtime: { sendMessage: async (m) => { window.__msgs.push(m);
-      return m.type === "abvHomePending" ? ${opts.pending === false ? "null" : '{ email: "me@abv.bg" }'} : true; } },
+      return m.type === "abvHomePending" ? ${opts.pending === false ? "null" : '{ email: "me@abv.bg" }'} : ${JSON.stringify(opts.reply || true)}; } },
       storage: { local: { get: async () => ({}), remove: async () => {} } } };`);
-    await hp.goto("https://home.abv.bg/");
+    await hp.goto(opts.url || "https://home.abv.bg/");
     await hp.evaluate(() => { window.__clicks = 0; document.addEventListener("click", (e) => { if (/напред/i.test(e.target.textContent || e.target.value || "")) window.__clicks++; }, true); });
     await hp.addScriptTag({ content: SRC });
     await hp.waitForTimeout(opts.wait || 500);
@@ -440,7 +456,15 @@ check(settingsErrors.length === 0, "no script errors on the settings page: " + s
   h = await home(`<button type="button">НАПРЕД</button>`, { pending: false });
   check(h.clicks === 0 && !h.bar && !h.msgs.some((m) => m.type === "abvHomeReport"), "homepage not opened by the add-on: nothing pressed, nothing shown");
   h = await home(`<button type="button">НАПРЕД</button>`, { shown: "other@abv.bg" });
-  check(h.clicks === 0 && /another profile/.test(h.bar) && h.msgs.some((m) => m.wrongProfile), "another profile shown: nothing pressed, says so");
+  check(h.clicks === 0 && /another profile/.test(h.bar) && /Влез с друг профил/.test(h.bar) && h.msgs.some((m) => m.wrongProfile), "another profile shown: nothing pressed, says so");
+  h = await home(`<button type="button">НАПРЕД</button>`, { shown: "other@abv.bg", reply: { ok: true, signingOut: true } });
+  check(h.clicks === 0 && /Signing it out so you can sign in as me@abv\.bg/.test(h.bar), "another profile shown, add-on signs it out: the bar says so");
+  h = await home("", { url: "https://id.abv.bg/login", form: true });
+  check(/sign in as me@abv\.bg and your email will open/.test(h.bar) && !h.errs.length, "ABV's sign-in page (id.abv.bg) in a tab opened for an email: says which address to sign in as");
+  h = await home("", { form: true });
+  check(/sign in as me@abv\.bg/.test(h.bar) && h.clicks === 0, "home.abv.bg sign-in form: says which address, presses nothing");
+  h = await home("", { url: "https://id.abv.bg/login", form: true, pending: false });
+  check(!h.bar, "sign-in page not opened by the add-on: no bar");
   h = await home(`<div class="x"><span>Напред</span></div>`);
   check(h.clicks === 1 && !h.bar, "homepage <div><span>Напред</span></div>: the span is pressed once");
   h = await home(`<button type="button"><img alt="НАПРЕД"></button>`, { wait: 3600 });

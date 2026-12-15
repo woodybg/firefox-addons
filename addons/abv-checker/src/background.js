@@ -367,8 +367,17 @@ async function learnFromOpenTabs() {
    - otherwise home.abv.bg opens in a new tab with a pending open; the
      content script presses НАПРЕД (or you do), and when that tab reaches
      nmNN.abv.bg/Mail.html the server is remembered and the tab moves on to
-     the email. Pending opens expire after 3 minutes. */
+     the email. Pending opens expire after 3 minutes.
+   ABV's site is signed in to one profile at a time. A webmail tab is only
+   reused when ABV's sign-in marker names the clicked email's account. When
+   it names another account, that profile is signed out (id.abv.bg/logout,
+   as ABV's own add-on does), the sign-in page shows with the address typed
+   in, and after you sign in the tab goes on through НАПРЕД to the email.
+   The other profile's webmail tab and server are never used for it. */
 const PENDING_MS = 3 * 60 * 1000;
+const SIGNIN_MS = 5 * 60 * 1000;
+const HINT_MS = 2 * 60 * 1000;
+let SIGNOUT_WAIT_MS = 2500;
 const DIRECT_WATCH_MS = 30 * 1000;
 
 async function pendingOpens() {
@@ -389,6 +398,50 @@ async function noteLastOpen(patch) {
 function hostPath(url) {
   try { const u = new URL(url); return u.hostname + u.pathname; } catch (e) { return ""; }
 }
+function isLogoutPage(url) {
+  try { const u = new URL(url); return u.hostname === "id.abv.bg" && /^\/logout/.test(u.pathname); } catch (e) { return false; }
+}
+function isAbvSignInSite(url) {
+  try { const u = new URL(url); return u.protocol === "https:" && (u.hostname === "home.abv.bg" || u.hostname === "id.abv.bg"); } catch (e) { return false; }
+}
+async function setLoginHint(email) {
+  if (email) await browser.storage.local.set({ abvLoginHint: { email, exp: Date.now() + HINT_MS } });
+}
+
+/* Sign the other profile out in this tab, then sign in as want.email. Once
+   per open, so a refused or failed sign-out never loops. */
+async function signOutThenOpen(tabId, want) {
+  if (!want.email || want.signedOut) { await setPending(tabId, null); return false; }
+  await setPending(tabId, { kind: "signout", email: want.email, fid: want.fid, mid: want.mid, until: Date.now() + SIGNIN_MS, signedOut: true });
+  await setLoginHint(want.email);
+  await noteLastOpen({ route: "signout" });
+  try { await browser.tabs.update(tabId, { url: Abv.LOGOUT_URL }); } catch (e) { /* tab gone */ }
+  return true;
+}
+
+/* The sign-out page has finished: wait on ABV's sign-in page (id.abv.bg or
+   home.abv.bg, address typed in); anywhere else, go to home.abv.bg, which
+   shows the sign-in when nobody is signed in. */
+async function afterSignOut(tabId, url, want) {
+  const home = Object.assign({}, want, { kind: "home", until: Date.now() + SIGNIN_MS });
+  if (isLogoutPage(url)) {
+    /* ABV may still be moving on from its sign-out page: give it a moment. */
+    setTimeout(async () => {
+      let tab = null;
+      try { tab = await browser.tabs.get(tabId); } catch (e) { tab = null; }
+      const p = (await pendingOpens())[tabId];
+      if (!tab || !p || p.kind !== "signout" || !isLogoutPage(tab.url || "")) return;
+      await setPending(tabId, home);
+      await setLoginHint(want.email);
+      try { await browser.tabs.update(tabId, { url: Abv.HOME_URL }); } catch (e) { /* tab gone */ }
+    }, SIGNOUT_WAIT_MS);
+    return;
+  }
+  await setPending(tabId, home);
+  if (isAbvSignInSite(url)) return;
+  await setLoginHint(want.email);
+  try { await browser.tabs.update(tabId, { url: Abv.HOME_URL }); } catch (e) { /* tab gone */ }
+}
 function isWebmailPage(url) {
   try { const u = new URL(url); return u.protocol === "https:" && Abv.isMailHost(u.hostname) && u.pathname === "/Mail.html"; } catch (e) { return false; }
 }
@@ -408,8 +461,17 @@ async function onTabComplete(tabId, url) {
     try { await browser.tabs.update(tabId, { url: Abv.HOME_URL }); } catch (e) { /* tab gone */ }
     return;
   }
+  if (want.kind === "signout") { await afterSignOut(tabId, url, want); return; }
   if (!isWebmailPage(url)) return; /* still on ABV's homepage or sign-in */
   const host = new URL(url).hostname;
+  /* The webmail of another profile: never take its server or open the
+     email in it; sign that profile out instead (once). */
+  const who = await signedInAs();
+  if (want.email && who && who !== want.email) {
+    await noteLastOpen({ wrongProfile: true, finalHostPath: hostPath(url) });
+    await signOutThenOpen(tabId, want);
+    return;
+  }
   await setPending(tabId, null);
   if (want.email && !want.wrongProfile) await setMailHost(want.email, host);
   await noteLastOpen({ reachedMail: true, finalHostPath: hostPath(url) });
@@ -454,8 +516,11 @@ async function openAccount(email, background, target) {
   const t = target && typeof target === "object" ? { fid: Abv.cleanId(target.fid), mid: Abv.cleanId(target.mid) } : {};
   const who = await signedInAs();
   const account = email || who || (await firstAccountWithMail()) || "";
-  let host = await mailHostFor(account);
-  if (!host) { await learnFromOpenTabs(); host = await mailHostFor(account); }
+  /* Another profile signed in (or no marker): an open webmail tab belongs
+     to that profile, or has no session, so it is never reused. */
+  const sameProfile = !!who && who === account;
+  let host = sameProfile ? await mailHostFor(account) : "";
+  if (sameProfile && !host) { await learnFromOpenTabs(); host = await mailHostFor(account); }
   const mailTab = host ? await openMailTab(host) : null;
   if (mailTab) {
     const props = { active: !background };
@@ -466,9 +531,18 @@ async function openAccount(email, background, target) {
     if (tab && !background && browser.windows) { try { await browser.windows.update(tab.windowId, { focused: true }); } catch (e) { /* none */ } }
     return { ok: true, opened: true };
   }
+  /* Another profile signed in: sign it out, then the sign-in page with this
+     address typed in; after signing in, on through НАПРЕД to the email. */
+  if (account && who && who !== account) {
+    await setLoginHint(account);
+    await browser.storage.session.set({ abvLastOpen: { route: "signout", at: Date.now() } });
+    const tab = await openTab(Abv.LOGOUT_URL, background, true);
+    if (tab) await setPending(tab.id, { kind: "signout", email: account, fid: t.fid, mid: t.mid, until: Date.now() + SIGNIN_MS, signedOut: true });
+    return { ok: true, opened: true, signIn: account };
+  }
   /* Through ABV's homepage: signed out, ABV's sign-in shows with your
      address typed in; signed in, НАПРЕД takes you to the webmail. */
-  if (account && who !== account) await browser.storage.local.set({ abvLoginHint: { email: account, exp: Date.now() + 2 * 60 * 1000 } });
+  if (account && who !== account) await setLoginHint(account);
   await browser.storage.session.set({ abvLastOpen: { route: "home", at: Date.now() } });
   const tab = await openTab(Abv.HOME_URL, background, true);
   if (tab) await setPending(tab.id, { kind: "home", email: account, fid: t.fid, mid: t.mid, until: Date.now() + PENDING_MS });
@@ -479,7 +553,7 @@ async function openAccount(email, background, target) {
    open, and reports what it found (button found, pressed, other profile). */
 async function homePending(tabId) {
   const want = (await pendingOpens())[tabId];
-  return want && want.kind === "home" ? { email: want.email } : null;
+  return want && (want.kind === "home" || want.kind === "signout") ? { email: want.email } : null;
 }
 async function homeReport(tabId, r) {
   const p = await pendingOpens();
@@ -489,7 +563,10 @@ async function homeReport(tabId, r) {
   if (rep.wrongProfile) { want.wrongProfile = true; await setPending(tabId, want); }
   else if (want.wrongProfile) { want.wrongProfile = false; await setPending(tabId, want); }
   await noteLastOpen(rep);
-  return true;
+  /* The homepage shows another address and ABV's marker does not say it
+     is this account: sign that profile out and sign in as this one. */
+  const signingOut = rep.wrongProfile && (await signedInAs()) !== want.email && (await signOutThenOpen(tabId, want));
+  return { ok: true, signingOut: !!signingOut };
 }
 
 async function openTab(url, background, fresh) {
@@ -639,9 +716,9 @@ const str = (v, max) => (typeof v === "string" ? v.slice(0, max || 500) : "");
    own tab. Nothing else is answered there. */
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (!sender || sender.id !== browser.runtime.id || !sender.tab || typeof sender.tab.id !== "number" ||
-    typeof sender.url !== "string" || !/^https:\/\/home\.abv\.bg\//.test(sender.url) || !msg) return undefined;
+    typeof sender.url !== "string" || !/^https:\/\/(home|id)\.abv\.bg\//.test(sender.url) || !msg) return undefined;
   if (msg.type === "abvHomePending") return homePending(sender.tab.id);
-  if (msg.type === "abvHomeReport") return homeReport(sender.tab.id, msg);
+  if (msg.type === "abvHomeReport" && /^https:\/\/home\.abv\.bg\//.test(sender.url)) return homeReport(sender.tab.id, msg);
   return undefined;
 });
 
