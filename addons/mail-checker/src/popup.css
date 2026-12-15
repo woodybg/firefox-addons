@@ -96,6 +96,7 @@ i[class^="i-"] {
 .i-search { --icon: url(icons/ui/search.svg); }
 .i-snooze { --icon: url(icons/ui/snooze.svg); }
 .i-chevron { --icon: url(icons/ui/chevron.svg); }
+.i-select { --icon: url(icons/ui/select.svg); }
 .i-expand { --icon: url(icons/ui/expand.svg); }
 .i-prev { --icon: url(icons/ui/prev.svg); }
 .i-next { --icon: url(icons/ui/next.svg); }
@@ -181,10 +182,9 @@ body.searching .title-switch, body.searching .appbar .spacer, body.searching #bt
 .account-name { font-size: 15px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-count { color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .account-title:hover .account-name { text-decoration: underline; }
-/* the address is the account switcher (Gmail account header): it hugs its text, chevron after the count */
+/* the address is the account switcher (Gmail account header): it hugs its text, up-down switch icon after the count */
 .account-title { flex: 0 1 auto; margin-right: auto; align-items: center; border-radius: 6px; padding: 2px 4px; margin-left: -4px; color: inherit; font: inherit; }
-.account-title .i-chevron { flex: none; width: 16px; height: 16px; color: var(--faint); align-self: center; }
-.account-title[aria-expanded="true"] .i-chevron { transform: rotate(180deg); }
+.account-title .i-select { flex: none; width: 16px; height: 16px; color: var(--faint); align-self: center; }
 .account-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
 /* fold toggle at the left of the bar in All accounts, like a mailbox section in Apple Mail */
 .account-head .fold {

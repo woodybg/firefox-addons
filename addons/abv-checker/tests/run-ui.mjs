@@ -17,6 +17,7 @@ async function popupPage(opts, viewport) {
   if (opts && opts.listProblem) await page.addInitScript("window.__listProblem = true;");
   await page.addInitScript({ path: "fake-bg.js" });
   if (opts && opts.options) await page.addInitScript(`browser.storage.local.set({ options: ${JSON.stringify(opts.options)} })`);
+  if (opts && opts.init) await page.addInitScript(opts.init);
   if (opts && opts.last) await page.addInitScript(`browser.storage.local.set({ lastAccount: ${JSON.stringify(opts.last)} })`);
   await page.goto("file://" + process.cwd() + "/../src/popup.html" + ((opts && opts.query) || ""));
   await page.waitForSelector(".row, .empty, .list-problem");
@@ -175,6 +176,76 @@ await p.close();
 p = await popupPage({ query: "?view=sidebar" }, { width: 330, height: 700 });
 await p.screenshot({ path: out + "/sidebar.png" });
 await p.close();
+
+// account switcher on the account bar and folding a mailbox in All accounts (same as Mail Checker)
+for (const dark of [false, true]) {
+  let sp = await popupPage({ dark });
+  const name = dark ? "dark" : "light";
+  const title = sp.locator(".account-head .account-title");
+  check((await title.getAttribute("aria-haspopup")) === "menu" && await title.locator(".i-select").count() === 1, "address on the account bar is a menu button with the up-down switch icon (" + name + ")");
+  await title.click();
+  await sp.waitForTimeout(300);
+  check(await sp.isVisible("#acct-menu") && await sp.locator("#acct-menu .am-current").count() === 0 && await sp.locator("#acct-menu .am-item", { hasText: "@abv.bg" }).count() === 2, "clicking the address opens the account list under it (" + name + ")");
+  const mb = await sp.locator("#acct-menu").boundingBox();
+  const tb = await title.boundingBox();
+  check(Math.abs(mb.x - tb.x) < 2 && mb.y >= tb.y + tb.height, "the list opens right under the address (" + name + ")");
+  await sp.screenshot({ path: out + "/switcher-dropdown-" + name + ".png" });
+  if (!dark) {
+    await sp.keyboard.press("Escape");
+    await sp.waitForTimeout(100);
+    check(await sp.isHidden("#acct-menu") && await sp.evaluate(() => document.activeElement.classList.contains("account-title")), "Esc closes it and focus goes back to the address");
+    await title.click();
+    await sp.waitForTimeout(200);
+    await sp.keyboard.press("ArrowDown");
+    await sp.keyboard.press("Enter");
+    await sp.waitForTimeout(300);
+    const nowName = await sp.textContent(".account-name");
+    check(await sp.isHidden("#acct-menu") && await sp.locator(".account-head").count() === 1 && nowName === "ivan@abv.bg", "Enter on an account switches to that mailbox");
+    const la = await sp.evaluate(() => browser.storage.local.get("lastAccount"));
+    check(la.lastAccount === "abv:ivan@abv.bg", "account picked from the bar is remembered");
+    check(await sp.locator(".account-head .fold").count() === 0, "no fold arrow in one-mailbox view");
+    await sp.locator(".account-head .account-title").click();
+    await sp.waitForTimeout(200);
+    await sp.locator(".am-item", { hasText: "All accounts" }).click();
+    await sp.waitForTimeout(300);
+    check(await sp.locator(".account-head .fold .i-chevron").count() === 2 && await sp.locator(".account-head .fold .i-select").count() === 0, "every bar in All accounts has the single fold arrow");
+    const before = await sp.locator(".row").count();
+    await sp.locator(".account-head .fold >> nth=0").click();
+    await sp.waitForTimeout(300);
+    check(await sp.locator(".account.folded").count() === 1 && await sp.locator(".row").count() === before - 3, "folding hides that mailbox's emails");
+    check((await sp.getAttribute(".account-head .fold >> nth=0", "title")) === "Show emails", "fold arrow says Show emails when folded");
+    await sp.keyboard.press("g");
+    await sp.waitForTimeout(300);
+    check(await sp.locator(".account.folded").count() === 1, "a new check does not unfold it");
+    await sp.mouse.move(360, 520);
+    await sp.waitForTimeout(200);
+    await sp.screenshot({ path: out + "/switcher-all-folded-light.png" });
+    const kept = await sp.evaluate(() => browser.storage.local.get(["foldedAccounts", "lastAccount"]));
+    await sp.close();
+    sp = await popupPage({ init: `browser.storage.local.set(${JSON.stringify(kept)})` });
+    check(await sp.locator(".account.folded").count() === 1 && await sp.locator(".account-head").count() === 2, "folded mailbox and All accounts stay after reopening the popup");
+    await sp.locator(".account-head .fold >> nth=0").click();
+    await sp.waitForTimeout(300);
+    check(await sp.locator(".account.folded").count() === 0 && await sp.locator(".row").count() === before, "unfolding shows the emails again");
+    await sp.keyboard.press("1");
+    await sp.waitForTimeout(200);
+    check((await sp.textContent(".account-name")) === "maria@abv.bg", "key 1 still switches accounts");
+    await sp.click("#btn-account");
+    await sp.waitForTimeout(200);
+    check(await sp.isVisible("#acct-menu .am-current"), "round picture still opens the full account menu");
+  }
+  await sp.close();
+}
+{
+  const one = `(() => { const o = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => {
+    const r = await o(m); if ((m.type === "getState" || m.type === "check") && r && r.accounts) r.accounts = r.accounts.slice(0, 1); return r; }; })();`;
+  const sp = await popupPage({ init: one });
+  check(await sp.locator(".account-head .i-select").count() === 0 && await sp.locator(".account-head .fold").count() === 0, "with one ABV account: no switch icon, no fold arrow");
+  await sp.click(".account-head .account-title");
+  await sp.waitForTimeout(200);
+  check(await sp.isHidden("#acct-menu"), "with one ABV account clicking the address opens no menu");
+  await sp.close();
+}
 
 const OVERRIDE = () => { const o = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => {
   if (m.type === "abvList") return ["maria@abv.bg", "ivan@abv.bg"]; return o(m); }; };
