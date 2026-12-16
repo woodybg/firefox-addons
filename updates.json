@@ -36,6 +36,11 @@
           "version": "2.2.12",
           "update_link": "https://woodybg.github.io/firefox-addons/mail-checker-2.2.12.xpi",
           "update_hash": "sha256:ebb51448335acf76bf1e6655f6541161c1980eccfe3ccdddfee1ef467dcd2d60"
+        },
+        {
+          "version": "2.2.13",
+          "update_link": "https://woodybg.github.io/firefox-addons/mail-checker-2.2.13.xpi",
+          "update_hash": "sha256:e970880cc1a205baed97266447374c46e72813f1258440d462319b05e06b55c5"
         }
       ]
     },
