@@ -175,10 +175,18 @@ body.searching .title-switch, body.searching .appbar .spacer, body.searching #bt
 .account-name { font-size: 15px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-count { color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .account-title:hover .account-name { text-decoration: underline; }
-/* the address is the account switcher (Gmail account header): it hugs its text, up-down switch icon after the count */
+/* the address opens the mailbox: it hugs its text; the up-down switch button sits right after it */
 .account-title { flex: 0 1 auto; margin-right: auto; align-items: center; border-radius: 6px; padding: 2px 4px; margin-left: -4px; color: inherit; font: inherit; }
-.account-title .i-select { flex: none; width: 16px; height: 16px; color: var(--faint); align-self: center; }
+.account-title.has-switch { margin-right: 0; }
 .account-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+/* account switcher: its own small round button (Gmail account chip's switch arrow), 28px target */
+.acct-switch {
+  flex: none; width: 28px; height: 28px; margin-left: -4px; margin-right: auto; padding: 0; border: 0; border-radius: 14px;
+  background: none; color: var(--muted); cursor: pointer; display: grid; place-items: center;
+}
+.acct-switch i { width: 18px; height: 18px; }
+.acct-switch:hover, .acct-switch[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+.acct-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
 /* fold toggle at the left of the bar in All accounts, like a mailbox section in Apple Mail */
 .account-head .fold {
   flex: none; width: 24px; height: 24px; margin-right: -4px; padding: 0; border: 0; border-radius: 12px;
@@ -448,5 +456,3 @@ body.reading .statusbar { display: none; }
 .theme-switch:hover { border-color: var(--faint); }
 .theme-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) { .theme-switch .knob { transition: none; } }
-.account-title[aria-haspopup]:hover, .account-title[aria-expanded="true"] { background: var(--hover); }
-.account-title[aria-haspopup]:hover .account-name { text-decoration: none; }
