@@ -87,8 +87,10 @@ function openAccount(acc, background, m) {
   return send(msg).catch(() => null).then((res) => {
     /* Another ABV profile was signed in on abv.bg: say so (the tab that
        opened asks for this account's sign-in). */
-    if (res && typeof res.signIn === "string" && res.signIn) {
-      toast("Sign in to " + res.signIn + " on abv.bg to open this email");
+    const first = res && typeof res.signInOnce === "string" && res.signInOnce;
+    if (first || (res && typeof res.signIn === "string" && res.signIn)) {
+      toast(first ? "Sign in to " + first + " once in the new tab. After that its emails open straight away."
+        : "Sign in to " + res.signIn + " on abv.bg to open this email");
       setTimeout(done, 1800);
       return;
     }
@@ -519,22 +521,27 @@ function accountHead(acc, many) {
     fold.addEventListener("click", (ev) => { ev.stopPropagation(); toggleFold(acc); });
     head.append(fold);
   }
+  /* The address opens that mailbox (as before 2.2.11); the up-down button right after it is the
+     account switcher, a separate target like the switch chevron beside Gmail's account chip. */
   const title = el("button", "account-title");
   title.type = "button";
   title.append(el("span", "account-name", acc.email));
   if (!acc.error) title.append(el("span", "account-count", `(${acc.unread || 0})`));
-  if (allAccounts().length > 1) {
-    /* Gmail-style: the address on the bar is the account switcher. */
-    title.title = "Switch account";
-    title.setAttribute("aria-haspopup", "menu");
-    title.setAttribute("aria-expanded", "false");
-    title.append(el("i", "i-select"));
-    title.addEventListener("click", (ev) => { ev.stopPropagation(); openAccountMenu(title); });
-  } else {
-    title.title = "Open on abv.bg";
-    title.addEventListener("click", () => openAccount(acc));
-  }
+  title.title = "Open " + acc.email + " on abv.bg";
+  title.addEventListener("click", () => openAccount(acc));
   head.append(accountAvatar(acc), title);
+  if (allAccounts().length > 1) {
+    const sw = el("button", "acct-switch");
+    sw.type = "button";
+    sw.title = "Switch account";
+    sw.setAttribute("aria-label", "Switch account");
+    sw.setAttribute("aria-haspopup", "menu");
+    sw.setAttribute("aria-expanded", "false");
+    sw.append(el("i", "i-select"));
+    sw.addEventListener("click", (ev) => { ev.stopPropagation(); openAccountMenu(sw); });
+    head.append(sw);
+    title.classList.add("has-switch");
+  }
   if (ui.view.fid && ui.view.accountId === acc.id) head.append(el("span", "account-label", folderTitle(acc, ui.view.fid)));
   head.append(
     iconButton("open", "Open on abv.bg", () => openAccount(acc)),

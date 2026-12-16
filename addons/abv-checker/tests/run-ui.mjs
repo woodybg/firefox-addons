@@ -102,6 +102,17 @@ await p.waitForTimeout(100);
 check((await p.evaluate(() => window.__opened)).email === "maria@abv.bg", "reply opens that account on abv.bg");
 await p.close();
 
+// first email of an account in its own container: the popup says sign in once
+p = await popupPage();
+await p.evaluate(() => { window.__signInOnce = true; window.close = () => {}; });
+await p.keyboard.press("j");
+await p.keyboard.press("Enter");
+await p.waitForSelector("#reply-web");
+await p.click("#reply-web");
+await p.waitForTimeout(200);
+check(await p.evaluate(() => document.getElementById("toast-text").textContent === "Sign in to maria@abv.bg once in the new tab. After that its emails open straight away."), "own container, first time: toast says sign in once");
+await p.close();
+
 // another ABV profile signed in on abv.bg: the popup says which address to sign in as
 p = await popupPage();
 await p.evaluate(() => { window.__signInAs = true; window.close = () => { window.__closed = true; }; });
@@ -197,20 +208,34 @@ for (const dark of [false, true]) {
   let sp = await popupPage({ dark });
   const name = dark ? "dark" : "light";
   const title = sp.locator(".account-head .account-title");
-  check((await title.getAttribute("aria-haspopup")) === "menu" && await title.locator(".i-select").count() === 1, "address on the account bar is a menu button with the up-down switch icon (" + name + ")");
+  const sw = sp.locator(".account-head .acct-switch");
+  check((await title.getAttribute("aria-haspopup")) === null && (await title.getAttribute("title")) === "Open maria@abv.bg on abv.bg" && await title.locator("i").count() === 0, "address on the account bar is a plain open link (" + name + ")");
+  check(await sw.count() === 1 && (await sw.getAttribute("aria-haspopup")) === "menu" && (await sw.getAttribute("aria-label")) === "Switch account" && await sw.locator(".i-select").count() === 1, "the up-down switch icon is its own button after the address (" + name + ")");
+  const swb = await sw.boundingBox(); const tb0 = await title.boundingBox();
+  check(swb.width >= 24 && swb.height >= 24 && swb.x >= tb0.x + tb0.width, "switch button is at least 24px and sits after the address (" + name + ")");
+  await title.hover();
+  check(await sp.evaluate(() => { const n = document.querySelector(".account-head .account-name"); return getComputedStyle(n).textDecorationLine.includes("underline") && getComputedStyle(n.parentElement).cursor === "pointer"; }), "hovering the address underlines it with a pointer (" + name + ")");
+  if (!dark) await sp.screenshot({ path: out + "/name-hover-light.png", clip: { x: 0, y: 40, width: 720, height: 90 } });
+  await sp.evaluate(() => { window.__opened = null; window.__openCount = 0; });
   await title.click();
+  await sp.waitForTimeout(200);
+  check(await sp.evaluate(() => window.__openCount === 1 && window.__opened && window.__opened.email === "maria@abv.bg") && await sp.isHidden("#acct-menu"), "clicking the address opens that mailbox on abv.bg and no menu (" + name + ")");
+  await sp.evaluate(() => { window.__openCount = 0; });
+  await sw.click();
   await sp.waitForTimeout(300);
-  check(await sp.isVisible("#acct-menu") && await sp.locator("#acct-menu .am-current").count() === 0 && await sp.locator("#acct-menu .am-item", { hasText: "@abv.bg" }).count() === 2, "clicking the address opens the account list under it (" + name + ")");
+  check(await sp.isVisible("#acct-menu") && await sp.locator("#acct-menu .am-current").count() === 0 && await sp.locator("#acct-menu .am-item", { hasText: "@abv.bg" }).count() === 2 && await sp.evaluate(() => window.__openCount === 0), "clicking the switch icon opens the account list and no tab (" + name + ")");
   const mb = await sp.locator("#acct-menu").boundingBox();
-  const tb = await title.boundingBox();
-  check(Math.abs(mb.x - tb.x) < 2 && mb.y >= tb.y + tb.height, "the list opens right under the address (" + name + ")");
+  const tb = await sw.boundingBox();
+  check(Math.abs(mb.x - tb.x) < 2 && mb.y >= tb.y + tb.height, "the list opens right under the switch icon (" + name + ")");
   await sp.screenshot({ path: out + "/switcher-dropdown-" + name + ".png" });
   if (!dark) {
     await sp.keyboard.press("Escape");
     await sp.waitForTimeout(100);
-    check(await sp.isHidden("#acct-menu") && await sp.evaluate(() => document.activeElement.classList.contains("account-title")), "Esc closes it and focus goes back to the address");
-    await title.click();
+    check(await sp.isHidden("#acct-menu") && await sp.evaluate(() => document.activeElement.classList.contains("acct-switch")), "Esc closes it and focus goes back to the switch icon");
+    await sw.focus();
+    await sp.keyboard.press(" ");
     await sp.waitForTimeout(200);
+    check(await sp.isVisible("#acct-menu"), "Space on the focused switch icon opens the list");
     await sp.keyboard.press("ArrowDown");
     await sp.keyboard.press("Enter");
     await sp.waitForTimeout(300);
@@ -219,10 +244,14 @@ for (const dark of [false, true]) {
     const la = await sp.evaluate(() => browser.storage.local.get("lastAccount"));
     check(la.lastAccount === "abv:ivan@abv.bg", "account picked from the bar is remembered");
     check(await sp.locator(".account-head .fold").count() === 0, "no fold arrow in one-mailbox view");
-    await sp.locator(".account-head .account-title").click();
+    await sp.locator(".account-head .acct-switch").click();
     await sp.waitForTimeout(200);
     await sp.locator(".am-item", { hasText: "All accounts" }).click();
     await sp.waitForTimeout(300);
+    await sp.evaluate(() => { window.__opened = null; window.__openCount = 0; });
+    await sp.locator(".account-head .account-title >> nth=1").click();
+    await sp.waitForTimeout(200);
+    check(await sp.evaluate(() => window.__openCount === 1 && window.__opened.email === "ivan@abv.bg") && await sp.isHidden("#acct-menu") && await sp.locator(".account.folded").count() === 0, "All accounts: clicking an address opens that mailbox, no menu, no fold");
     check(await sp.locator(".account-head .fold .i-chevron").count() === 2 && await sp.locator(".account-head .fold .i-select").count() === 0, "every bar in All accounts has the single fold arrow");
     const before = await sp.locator(".row").count();
     await sp.locator(".account-head .fold >> nth=0").click();
@@ -258,7 +287,7 @@ for (const dark of [false, true]) {
   check(await sp.locator(".account-head .i-select").count() === 0 && await sp.locator(".account-head .fold").count() === 0, "with one ABV account: no switch icon, no fold arrow");
   await sp.click(".account-head .account-title");
   await sp.waitForTimeout(200);
-  check(await sp.isHidden("#acct-menu"), "with one ABV account clicking the address opens no menu");
+  check(await sp.isHidden("#acct-menu") && await sp.evaluate(() => window.__openCount === 1), "with one ABV account clicking the address opens the mailbox, no menu");
   await sp.close();
 }
 
@@ -437,7 +466,7 @@ check(settingsErrors.length === 0, "no script errors on the settings page: " + s
       `<!doctype html><meta charset="utf-8"><div class="welcome"><h2>Добре дошли, Тест!</h2><div>${opts.shown || "me@abv.bg"}</div>
        <p>Имате 34 непрочетени писма</p>${button}<a href="#other">Влез с друг профил</a></div>` }));
     await hp.addInitScript(`window.__msgs = []; window.browser = { runtime: { sendMessage: async (m) => { window.__msgs.push(m);
-      return m.type === "abvHomePending" ? ${opts.pending === false ? "null" : '{ email: "me@abv.bg" }'} : ${JSON.stringify(opts.reply || true)}; } },
+      return m.type === "abvHomePending" ? ${opts.pending === false ? "null" : opts.container ? '{ email: "me@abv.bg", container: true }' : '{ email: "me@abv.bg" }'} : ${JSON.stringify(opts.reply || true)}; } },
       storage: { local: { get: async () => ({}), remove: async () => {} } } };`);
     await hp.goto(opts.url || "https://home.abv.bg/");
     await hp.evaluate(() => { window.__clicks = 0; document.addEventListener("click", (e) => { if (/напред/i.test(e.target.textContent || e.target.value || "")) window.__clicks++; }, true); });
@@ -460,9 +489,11 @@ check(settingsErrors.length === 0, "no script errors on the settings page: " + s
   h = await home(`<button type="button">НАПРЕД</button>`, { shown: "other@abv.bg", reply: { ok: true, signingOut: true } });
   check(h.clicks === 0 && /Signing it out so you can sign in as me@abv\.bg/.test(h.bar), "another profile shown, add-on signs it out: the bar says so");
   h = await home("", { url: "https://id.abv.bg/login", form: true });
-  check(/sign in as me@abv\.bg and your email will open/.test(h.bar) && !h.errs.length, "ABV's sign-in page (id.abv.bg) in a tab opened for an email: says which address to sign in as");
+  check(/sign in as me@abv\.bg here and your email opens/.test(h.bar) && !h.errs.length, "ABV's sign-in page (id.abv.bg) in a tab opened for an email: says which address to sign in as");
   h = await home("", { form: true });
   check(/sign in as me@abv\.bg/.test(h.bar) && h.clicks === 0, "home.abv.bg sign-in form: says which address, presses nothing");
+  h = await home("", { form: true, container: true });
+  check(/keeps me@abv\.bg signed in apart from your other ABV profiles\. Sign in here once\. After that its emails open straight away\./.test(h.bar), "own container, first sign-in: the bar says it is needed once only");
   h = await home("", { url: "https://id.abv.bg/login", form: true, pending: false });
   check(!h.bar, "sign-in page not opened by the add-on: no bar");
   h = await home(`<div class="x"><span>Напред</span></div>`);

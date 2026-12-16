@@ -46,7 +46,9 @@
     if (!want || typeof want.email !== "string") return;
     const email = want.email.toLowerCase();
     const started = Date.now();
-    const signInBar = () => bar("ABV Checker: sign in as " + want.email + " and your email will open.");
+    const signInBar = () => bar(want.container
+      ? "ABV Checker: this tab keeps " + want.email + " signed in apart from your other ABV profiles. Sign in here once. After that its emails open straight away."
+      : "ABV Checker: sign in as " + want.email + " here and your email opens.");
     const look = () => {
       /* ABV's sign-in form: the other job fills in the address; say which
          address to sign in as, and wait. */

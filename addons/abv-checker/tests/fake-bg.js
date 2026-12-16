@@ -42,6 +42,7 @@
       case "dndState": return { active: false, until: 0 };
       case "ack": return true;
       case "openAccount": window.__opened = msg; window.__openCount = (window.__openCount || 0) + 1;
+        if (window.__signInOnce) return { ok: true, opened: true, signInOnce: msg.email };
         if (window.__signInAs) return { ok: true, opened: true, signIn: msg.email };
         return window.__askHost && !window.__hostSet ? { ok: false, needHost: true, email: msg.email } : { ok: true, opened: true };
       case "abvMailHosts": return { "maria@abv.bg": "nm80.abv.bg" };
