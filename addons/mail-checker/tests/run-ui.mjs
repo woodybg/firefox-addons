@@ -202,14 +202,26 @@ for (const dark of [false, true]) {
   let sp = await popupPage({ dark });
   const name = dark ? "dark" : "light";
   const title = sp.locator(".account-head .account-title");
-  check((await title.getAttribute("aria-haspopup")) === "menu" && await title.locator(".i-select").count() === 1 && await title.locator(".i-chevron").count() === 0, "address on the account bar is a menu button with the up-down switch icon (" + name + ")");
+  const sw = sp.locator(".account-head .acct-switch");
+  check((await title.getAttribute("aria-haspopup")) === null && (await title.getAttribute("title")) === "Open Gmail for maria.petrova@gmail.com" && await title.locator("i").count() === 0, "address on the account bar is a plain open link with an Open Gmail title (" + name + ")");
+  check(await sw.count() === 1 && (await sw.getAttribute("aria-haspopup")) === "menu" && (await sw.getAttribute("aria-label")) === "Switch account" && await sw.locator(".i-select").count() === 1, "the up-down switch icon is its own button after the address (" + name + ")");
+  const swb = await sw.boundingBox(); const tb0 = await title.boundingBox();
+  check(swb.width >= 24 && swb.height >= 24 && swb.x >= tb0.x + tb0.width, "switch button is at least 24px and sits after the address (" + name + ")");
+  await title.hover();
+  check(await sp.evaluate(() => { const n = document.querySelector(".account-head .account-name"); return getComputedStyle(n).textDecorationLine.includes("underline") && getComputedStyle(n.parentElement).cursor === "pointer"; }), "hovering the address underlines it with a pointer (" + name + ")");
+  if (!dark) await sp.screenshot({ path: out + "/name-hover-light.png", clip: { x: 0, y: 40, width: 720, height: 90 } });
   await title.click();
+  await settle(sp, 200);
+  const opens = await sp.evaluate(() => window.__opens || []);
+  check(opens.length === 1 && /mail\.google\.com/.test(opens[0].url) && await sp.isHidden("#acct-menu"), "clicking the address opens that Gmail inbox and no menu (" + name + ")");
+  await sp.evaluate(() => { window.__opens = []; });
+  await sw.click();
   await settle(sp, 300);
-  check(await sp.isVisible("#acct-menu") && (await title.getAttribute("aria-expanded")) === "true", "clicking the address opens the account list (" + name + ")");
+  check(await sp.isVisible("#acct-menu") && (await sw.getAttribute("aria-expanded")) === "true" && (await sp.evaluate(() => (window.__opens || []).length)) === 0, "clicking the switch icon opens the account list and no tab (" + name + ")");
   check(await sp.locator("#acct-menu .am-current").count() === 0 && await sp.locator("#acct-menu .am-item", { hasText: "@" }).count() === 3, "the list has every account, no big card (" + name + ")");
   const mb = await sp.locator("#acct-menu").boundingBox();
-  const tb = await title.boundingBox();
-  check(Math.abs(mb.x - tb.x) < 2 && mb.y >= tb.y + tb.height, "the list opens right under the address (" + name + ")");
+  const tb = await sw.boundingBox();
+  check(Math.abs(mb.x - tb.x) < 2 && mb.y >= tb.y + tb.height, "the list opens right under the switch icon (" + name + ")");
   await sp.screenshot({ path: out + "/switcher-dropdown-" + name + ".png" });
   if (dark) {
     await sp.keyboard.press("Escape");
@@ -225,14 +237,16 @@ for (const dark of [false, true]) {
     check(await sp.evaluate(() => document.activeElement.textContent.includes("maria.work@gmail.com")), "arrow key moves to the next account");
     await sp.keyboard.press("Escape");
     await settle(sp, 100);
-    check(await sp.isHidden("#acct-menu") && await sp.evaluate(() => document.activeElement.classList.contains("account-title")), "Esc closes it and focus goes back to the address");
-    await title.click();
+    check(await sp.isHidden("#acct-menu") && await sp.evaluate(() => document.activeElement.classList.contains("acct-switch")), "Esc closes it and focus goes back to the switch icon");
+    await sw.click();
     await settle(sp, 200);
     await sp.mouse.click(300, 548);
     await settle(sp, 100);
     check(await sp.isHidden("#acct-menu"), "clicking outside closes it");
-    await title.click();
+    await sw.focus();
+    await sp.keyboard.press("Enter");
     await settle(sp, 200);
+    check(await sp.isVisible("#acct-menu"), "Enter on the focused switch icon opens the list");
     await sp.keyboard.press("ArrowDown");
     await sp.keyboard.press("Enter");
     await settle(sp, 300);
@@ -241,11 +255,16 @@ for (const dark of [false, true]) {
     check(la.lastAccount === "gmail:maria.work@gmail.com", "account picked from the bar is remembered");
     check(await sp.locator(".account-head .fold").count() === 0, "no fold arrow in one-mailbox view");
     await sp.screenshot({ path: out + "/switcher-single-view.png" });
-    await sp.locator(".account-head .account-title").click();
+    await sp.locator(".account-head .acct-switch").click();
     await settle(sp, 200);
     await sp.locator(".am-item", { hasText: "All accounts" }).click();
     await settle(sp, 300);
     check(await sp.locator(".account-head").count() === 3, "All accounts picked from the bar list");
+    await sp.evaluate(() => { window.__opens = []; });
+    await sp.locator(".account-head .account-title >> nth=1").click();
+    await settle(sp, 200);
+    const o2 = await sp.evaluate(() => window.__opens || []);
+    check(o2.length === 1 && /mail\.google\.com/.test(o2[0].url) && await sp.isHidden("#acct-menu") && await sp.locator(".account.folded").count() === 0, "All accounts: clicking an address opens that Gmail, no menu, no fold");
     // fold a mailbox
     const firstFold = sp.locator(".account-head .fold >> nth=0");
     check(await sp.locator(".account-head .fold .i-chevron").count() === 3 && await sp.locator(".account-head .fold .i-select").count() === 0, "fold uses the single arrow, not the switch icon");
@@ -292,10 +311,10 @@ for (const dark of [false, true]) {
   const one = `(() => { const o = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => {
     const r = await o(m); if ((m.type === "getState" || m.type === "check") && r && r.accounts) r.accounts = r.accounts.slice(0, 1); return r; }; })();`;
   const sp = await popupPage({ init: one });
-  check(await sp.locator(".account-head .account-title .i-select").count() === 0 && (await sp.getAttribute(".account-head .account-title", "aria-haspopup")) === null, "with one account the bar has no chevron or menu");
+  check(await sp.locator(".account-head .i-select").count() === 0 && await sp.locator(".account-head .acct-switch").count() === 0, "with one account the bar has no switch icon");
   await sp.click(".account-head .account-title");
   await settle(sp, 200);
-  check(await sp.isHidden("#acct-menu"), "with one account clicking the address opens no menu");
+  check(await sp.isHidden("#acct-menu") && (await sp.evaluate(() => (window.__opens || []).length)) === 1, "with one account clicking the address opens Gmail, no menu");
   await sp.close();
 }
 
