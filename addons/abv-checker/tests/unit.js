@@ -114,7 +114,7 @@ async function t_open() {
   let p = (await pend())[99];
   ok(p && p.kind === "home" && p.email === "me@abv.bg" && p.mid === "501" && p.until - Date.now() > 170000 && p.until - Date.now() <= 180000, "pending open kept for that tab, 3 minutes");
   ok(!(await browser.storage.local.get("abvLoginHint")).abvLoginHint, "signed in as this account: no sign-in hint");
-  eq(await cs({ type: "abvHomePending" }), { email: "me@abv.bg" }, "homepage script told the account to look for");
+  eq(await cs({ type: "abvHomePending" }), { email: "me@abv.bg", container: false }, "homepage script told the account to look for");
   ok(csListener({ type: "abvHomePending" }, { id: browser.runtime.id, url: "https://evil.example/", tab: { id: 99 } }) === undefined, "other pages get no answer");
   ok(csListener({ type: "abvHomePending" }, Object.assign({}, fromHome, { tab: { id: 98 } })) instanceof Promise, "answers per tab");
   eq(await csListener({ type: "abvHomePending" }, Object.assign({}, fromHome, { tab: { id: 98 } })), null, "a tab without a pending open: nothing to do");
@@ -289,7 +289,7 @@ async function t_profiles() {
   ok((await hint()) && (await hint()).email === "me@abv.bg", "this address will be typed in on the sign-in page");
   let p = (await pend())[99];
   ok(p && p.kind === "signout" && p.email === "me@abv.bg" && p.mid === "602" && p.until - Date.now() > 290000, "pending open kept for 5 minutes for signing in");
-  eq(await csListener({ type: "abvHomePending" }, { id: browser.runtime.id, url: "https://id.abv.bg/login", tab: { id: 99 } }), { email: "me@abv.bg" },
+  eq(await csListener({ type: "abvHomePending" }, { id: browser.runtime.id, url: "https://id.abv.bg/login", tab: { id: 99 } }), { email: "me@abv.bg", container: false },
     "sign-in page script told which address to sign in as");
   ok(csListener({ type: "abvHomeReport", wrongProfile: true }, { id: browser.runtime.id, url: "https://id.abv.bg/login", tab: { id: 99 } }) === undefined,
     "reports only accepted from ABV's homepage");
@@ -356,6 +356,99 @@ async function t_profiles() {
   window.__tabs = []; as("");
   await browser.storage.session.remove(["abvPendingOpen", "abvLastOpen"]);
   await browser.storage.local.remove(["abvLoginHint", "abvMailHosts"]);
+  await send({ type: "abvRemove", email: "two@abv.bg" });
+}
+
+/* Firefox containers on: each ABV account in its own container, so no
+   profile is ever signed out to open another one's email. */
+async function t_containers() {
+  const L = window.__log;
+  const jwt = (sub) => "x." + btoa(JSON.stringify({ sub, exp: Date.now() / 1000 + 3600 })).replace(/=+$/, "") + ".y";
+  const tick = () => sleep(40);
+  const pend = async () => (await browser.storage.session.get("abvPendingOpen")).abvPendingOpen || {};
+  const hint = async () => (await browser.storage.local.get("abvLoginHint")).abvLoginHint || null;
+  const csListener = browser.runtime.onMessage._ls.find((f) => /abvHomePending/.test(String(f)));
+  const complete = async (id, url, store) => { await window.__tabUpdated(id, { status: "complete" }, { id, url, cookieStoreId: store || "firefox-default" }); await tick(); };
+  const clear = async () => {
+    L.tabsCreated = []; L.tabsUpdated = [];
+    await browser.storage.local.remove("abvLoginHint");
+    await browser.storage.session.remove(["abvPendingOpen", "abvLastOpen"]);
+  };
+  FX.reset();
+  await browser.storage.local.remove(["abvContainers", "abvMailHosts"]);
+  await send({ type: "abvSignIn", email: "me@abv.bg", password: "right" });
+  await send({ type: "abvSignIn", email: "two@abv.bg", password: "right" });
+  await browser.storage.local.set({ abvMailHosts: { "me@abv.bg": "nm80.abv.bg", "two@abv.bg": "nm80.abv.bg" } });
+  window.__containersOn = true; window.__containers = []; window.__cookieStores = {}; L.containersCreated = 0;
+  window.__cookies = { _abv_home_auth_access: jwt("two@abv.bg") };   /* profile two signed in in normal tabs */
+  const plainTab = { id: 7, windowId: 1, active: false, url: "https://nm80.abv.bg/Mail.html", cookieStoreId: "firefox-default" };
+  window.__tabs = [plainTab];
+  const allCreated = [];
+
+  /* 1. the profile signed in in normal tabs: opens there, no container made */
+  await clear();
+  let r = await send({ type: "openAccount", email: "two@abv.bg", target: { fid: "10", mid: "701" } });
+  ok(L.tabsUpdated[0][0] === 7 && /mid\/701$/.test(L.tabsUpdated[0][1].url) && !L.tabsCreated.length && !L.containersCreated && !r.signInOnce,
+    "profile signed in in normal tabs: its webmail tab opens the email, no container");
+
+  /* 2. another account, first time: its own container, nobody signed out */
+  await clear();
+  r = await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "702" } });
+  allCreated.push(...L.tabsCreated);
+  eq(window.__containers.map((c) => [c.name, c.color]), [["ABV · me@abv.bg", "green"]], "first time: a container named after the address");
+  eq(L.tabsCreated.map((t) => [t.url, t.cookieStoreId]), [["https://home.abv.bg/", "firefox-container-1"]], "opens ABV's homepage in that container, never a sign-out");
+  ok(!L.tabsUpdated.length, "the other profile's webmail tab is not touched");
+  ok(r.signInOnce === "me@abv.bg" && !r.signIn, "popup says: sign in once");
+  ok((await hint()) && (await hint()).email === "me@abv.bg", "address typed in on the sign-in");
+  eq(await csListener({ type: "abvHomePending" }, { id: browser.runtime.id, url: "https://home.abv.bg/", tab: { id: 99 } }), { email: "me@abv.bg", container: true },
+    "page script told it is this account's own container");
+  ok((await pend())[99].until - Date.now() > 290000, "5 minutes to sign in");
+  /* you sign in there; НАПРЕД; the email opens */
+  window.__cookieStores["firefox-container-1"] = { _abv_home_auth_access: jwt("me@abv.bg") };
+  await complete(99, "https://home.abv.bg/", "firefox-container-1");
+  await complete(99, "https://nm80.abv.bg/Mail.html", "firefox-container-1");
+  eq(L.tabsUpdated, [[99, { url: "https://nm80.abv.bg/Mail.html#message:fid/10:mid/702" }]], "signed in in the container: the email opens");
+  ok((await browser.storage.local.get("abvContainers")).abvContainers["me@abv.bg"] === "firefox-container-1", "container remembered for this account");
+
+  /* 3. next time: straight to the email in the container's webmail tab */
+  await clear();
+  const boxTab = { id: 8, windowId: 1, active: false, url: "https://nm80.abv.bg/Mail.html", cookieStoreId: "firefox-container-1" };
+  window.__tabs = [plainTab, boxTab];
+  r = await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "703" } });
+  ok(L.tabsUpdated.length === 1 && L.tabsUpdated[0][0] === 8 && /mid\/703$/.test(L.tabsUpdated[0][1].url) && !L.tabsCreated.length && !r.signInOnce && L.containersCreated === 1,
+    "next time: the container's webmail tab opens the email, no sign-in, no new container");
+  /* no webmail tab open: homepage in the container, no sign-in asked */
+  await clear(); window.__tabs = [plainTab];
+  r = await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "704" } });
+  allCreated.push(...L.tabsCreated);
+  ok(L.tabsCreated[0].cookieStoreId === "firefox-container-1" && !r.signInOnce && !(await hint()), "container signed in, no tab open: its homepage, no sign-in note");
+  /* and the profile in normal tabs still opens there */
+  await clear();
+  await send({ type: "openAccount", email: "two@abv.bg", target: { fid: "10", mid: "705" } });
+  ok(L.tabsUpdated[0][0] === 7, "the other profile still opens in normal tabs");
+  ok(!allCreated.some((t) => /logout/.test(t.url)), "with containers nobody is ever signed out");
+
+  /* 4. the right profile already signed in, marker with other case and spaces */
+  await clear();
+  window.__cookies = { _abv_home_auth_access: jwt("  Two@ABV.bg ") };
+  r = await send({ type: "openAccount", email: "two@abv.bg", target: { fid: "10", mid: "706" } });
+  ok(L.tabsUpdated[0][0] === 7 && !r.signInOnce && !r.signIn && !(await hint()), "marker in other case or with spaces: same account, no sign-in note");
+  window.__cookies = { _abv_home_auth_access: jwt("two@abv.bg") };
+
+  /* 5. container deleted by you: a new one is made */
+  await clear(); window.__containers.length = 0;
+  r = await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "707" } });
+  ok(L.tabsCreated[0].cookieStoreId === "firefox-container-2" && r.signInOnce === "me@abv.bg", "deleted container: made again, sign in once");
+
+  /* 6. containers switched off in Firefox: one cookie jar, sign-out as before */
+  await clear(); window.__containersOn = false; window.__containersApiOff = true;
+  r = await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "708" } });
+  ok(L.tabsCreated.length === 1 && L.tabsCreated[0].url === "https://id.abv.bg/logout" && !L.tabsCreated[0].cookieStoreId && r.signIn === "me@abv.bg",
+    "containers off: the other profile is signed out first (only way)");
+
+  window.__containersApiOff = false; window.__tabs = []; window.__cookies = {}; window.__cookieStores = {};
+  await browser.storage.session.remove(["abvPendingOpen", "abvLastOpen"]);
+  await browser.storage.local.remove(["abvLoginHint", "abvMailHosts", "abvContainers"]);
   await send({ type: "abvRemove", email: "two@abv.bg" });
 }
 
@@ -643,7 +736,7 @@ async function t_v116() {
 }
 
 (async () => {
-  for (const t of [t_util, t_abvParse, t_shapes, t_abv, t_listProblem, t_open, t_profiles, t_prefill, t_messages, t_options11, t_reading, t_folders_snooze, t_v116]) {
+  for (const t of [t_util, t_abvParse, t_shapes, t_abv, t_listProblem, t_open, t_profiles, t_containers, t_prefill, t_messages, t_options11, t_reading, t_folders_snooze, t_v116]) {
     try { await t(); } catch (e) { results.push({ ok: false, name: t.name + " threw: " + e.message + " " + (e.stack || "").split("\n")[1] }); }
   }
   window.__done = true;

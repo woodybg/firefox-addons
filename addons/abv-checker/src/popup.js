@@ -87,8 +87,10 @@ function openAccount(acc, background, m) {
   return send(msg).catch(() => null).then((res) => {
     /* Another ABV profile was signed in on abv.bg: say so (the tab that
        opened asks for this account's sign-in). */
-    if (res && typeof res.signIn === "string" && res.signIn) {
-      toast("Sign in to " + res.signIn + " on abv.bg to open this email");
+    const first = res && typeof res.signInOnce === "string" && res.signInOnce;
+    if (first || (res && typeof res.signIn === "string" && res.signIn)) {
+      toast(first ? "Sign in to " + first + " once in the new tab. After that its emails open straight away."
+        : "Sign in to " + res.signIn + " on abv.bg to open this email");
       setTimeout(done, 1800);
       return;
     }

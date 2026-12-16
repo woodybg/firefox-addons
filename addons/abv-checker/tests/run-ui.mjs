@@ -102,6 +102,17 @@ await p.waitForTimeout(100);
 check((await p.evaluate(() => window.__opened)).email === "maria@abv.bg", "reply opens that account on abv.bg");
 await p.close();
 
+// first email of an account in its own container: the popup says sign in once
+p = await popupPage();
+await p.evaluate(() => { window.__signInOnce = true; window.close = () => {}; });
+await p.keyboard.press("j");
+await p.keyboard.press("Enter");
+await p.waitForSelector("#reply-web");
+await p.click("#reply-web");
+await p.waitForTimeout(200);
+check(await p.evaluate(() => document.getElementById("toast-text").textContent === "Sign in to maria@abv.bg once in the new tab. After that its emails open straight away."), "own container, first time: toast says sign in once");
+await p.close();
+
 // another ABV profile signed in on abv.bg: the popup says which address to sign in as
 p = await popupPage();
 await p.evaluate(() => { window.__signInAs = true; window.close = () => { window.__closed = true; }; });
@@ -437,7 +448,7 @@ check(settingsErrors.length === 0, "no script errors on the settings page: " + s
       `<!doctype html><meta charset="utf-8"><div class="welcome"><h2>Добре дошли, Тест!</h2><div>${opts.shown || "me@abv.bg"}</div>
        <p>Имате 34 непрочетени писма</p>${button}<a href="#other">Влез с друг профил</a></div>` }));
     await hp.addInitScript(`window.__msgs = []; window.browser = { runtime: { sendMessage: async (m) => { window.__msgs.push(m);
-      return m.type === "abvHomePending" ? ${opts.pending === false ? "null" : '{ email: "me@abv.bg" }'} : ${JSON.stringify(opts.reply || true)}; } },
+      return m.type === "abvHomePending" ? ${opts.pending === false ? "null" : opts.container ? '{ email: "me@abv.bg", container: true }' : '{ email: "me@abv.bg" }'} : ${JSON.stringify(opts.reply || true)}; } },
       storage: { local: { get: async () => ({}), remove: async () => {} } } };`);
     await hp.goto(opts.url || "https://home.abv.bg/");
     await hp.evaluate(() => { window.__clicks = 0; document.addEventListener("click", (e) => { if (/напред/i.test(e.target.textContent || e.target.value || "")) window.__clicks++; }, true); });
@@ -460,9 +471,11 @@ check(settingsErrors.length === 0, "no script errors on the settings page: " + s
   h = await home(`<button type="button">НАПРЕД</button>`, { shown: "other@abv.bg", reply: { ok: true, signingOut: true } });
   check(h.clicks === 0 && /Signing it out so you can sign in as me@abv\.bg/.test(h.bar), "another profile shown, add-on signs it out: the bar says so");
   h = await home("", { url: "https://id.abv.bg/login", form: true });
-  check(/sign in as me@abv\.bg and your email will open/.test(h.bar) && !h.errs.length, "ABV's sign-in page (id.abv.bg) in a tab opened for an email: says which address to sign in as");
+  check(/sign in as me@abv\.bg here and your email opens/.test(h.bar) && !h.errs.length, "ABV's sign-in page (id.abv.bg) in a tab opened for an email: says which address to sign in as");
   h = await home("", { form: true });
   check(/sign in as me@abv\.bg/.test(h.bar) && h.clicks === 0, "home.abv.bg sign-in form: says which address, presses nothing");
+  h = await home("", { form: true, container: true });
+  check(/keeps me@abv\.bg signed in apart from your other ABV profiles\. Sign in here once\. After that its emails open straight away\./.test(h.bar), "own container, first sign-in: the bar says it is needed once only");
   h = await home("", { url: "https://id.abv.bg/login", form: true, pending: false });
   check(!h.bar, "sign-in page not opened by the add-on: no bar");
   h = await home(`<div class="x"><span>Напред</span></div>`);

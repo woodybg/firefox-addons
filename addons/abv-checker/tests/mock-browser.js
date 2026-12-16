@@ -67,7 +67,7 @@
     commands: { onCommand: ev() },
     tabs: {
       query: async () => window.__tabs || [],
-      create: async (o) => { log.tabsCreated.push(o); return { id: 99, windowId: 1, url: o.url }; },
+      create: async (o) => { log.tabsCreated.push(o); return { id: 99, windowId: 1, url: o.url, cookieStoreId: o.cookieStoreId || "firefox-default" }; },
       update: async (id, o) => { log.tabsUpdated.push([id, o]); return { id, windowId: 1, url: o.url }; },
       onUpdated: { addListener: (f) => { window.__tabUpdated = f; } },
       get: async (id) => (window.__tabById || {})[id] || { id, url: "" },
@@ -79,7 +79,19 @@
       getRedirectURL: () => "https://abc123.extensions.allizom.org/",
       launchWebAuthFlow: async (o) => window.__authFlow(o)
     },
-    cookies: { get: async (o) => { const v = (window.__cookies || {})[o.name]; return v ? { name: o.name, value: v } : null; } },
+    cookies: { get: async (o) => {
+      const jar = o.storeId && o.storeId !== "firefox-default" ? ((window.__cookieStores || {})[o.storeId] || {}) : (window.__cookies || {});
+      const v = jar[o.name]; return v ? { name: o.name, value: v } : null; } },
+    /* Firefox containers: only when window.__containersOn (off = setting off) */
+    get contextualIdentities() {
+      if (!window.__containersOn) return window.__containersApiOff ? { query: async () => { throw new Error("Contextual identities are currently disabled"); } } : undefined;
+      const C = (window.__containers = window.__containers || []);
+      return {
+        query: async (q) => C.filter((c) => !q || !q.name || c.name === q.name),
+        get: async (id) => { const c = C.find((x) => x.cookieStoreId === id); if (!c) throw new Error("Invalid contextual identity: " + id); return c; },
+        create: async (d) => { window.__containerSeq = (window.__containerSeq || 0) + 1; const c = Object.assign({ cookieStoreId: "firefox-container-" + window.__containerSeq }, d); C.push(c); log.containersCreated = (log.containersCreated || 0) + 1; return c; }
+      };
+    },
     permissions: { contains: async () => window.__granted !== false, onAdded: permAdded,
       request: async () => { if (window.__denyAccess) return false; window.__granted = true; permAdded._ls.forEach((f) => f({ origins: ["https://*.abv.bg/*"] })); return true; } }
   };

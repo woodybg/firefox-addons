@@ -282,12 +282,66 @@ async function remind() {
    nothing is changed in it. */
 
 Abv.HOME_URL = "https://home.abv.bg/";
+
+/* ---------- one Firefox container per ABV account ----------
+   ABV's site keeps one profile signed in per cookie jar. Firefox containers
+   are separate cookie jars, so each ABV account gets its own container
+   ("ABV · address"): every profile stays signed in side by side and you
+   sign in to each one once. A profile already signed in in normal tabs keeps
+   being used there. Containers off (Firefox setting) or not available
+   (Android): one jar, so another profile has to be signed out first. */
+const DEFAULT_STORE = "firefox-default";
+const storeOf = (tab) => (tab && typeof tab.cookieStoreId === "string" && tab.cookieStoreId) || DEFAULT_STORE;
+
+async function containersOn() {
+  const ci = browser.contextualIdentities;
+  if (!ci || typeof ci.query !== "function") return false;
+  try { await ci.query({}); return true; } catch (e) { return false; }
+}
+async function containerMap() {
+  const { abvContainers } = await browser.storage.local.get("abvContainers");
+  return abvContainers && typeof abvContainers === "object" ? Object.assign({}, abvContainers) : {};
+}
+/* This account's container (made when create is true), or "". */
+async function containerFor(email, create) {
+  if (!email || !(await containersOn())) return "";
+  const ci = browser.contextualIdentities;
+  const map = await containerMap();
+  if (typeof map[email] === "string" && map[email]) {
+    try { const c = await ci.get(map[email]); if (c && c.cookieStoreId) return c.cookieStoreId; } catch (e) { /* removed by you */ }
+    delete map[email];
+    await browser.storage.local.set({ abvContainers: map });
+  }
+  if (!create) return "";
+  const name = "ABV · " + email;
+  let c = null;
+  try { c = ((await ci.query({ name })) || [])[0] || null; } catch (e) { c = null; }
+  if (!c) { try { c = await ci.create({ name, color: "green", icon: "circle" }); } catch (e) { return ""; } }
+  if (!c || !c.cookieStoreId) return "";
+  map[email] = c.cookieStoreId;
+  await browser.storage.local.set({ abvContainers: map });
+  return c.cookieStoreId;
+}
+/* Where to open this account: its container when that is signed in to it,
+   else normal tabs when those are, else its container (sign in there once).
+   store "" = no containers: normal tabs, whoever is signed in. */
+async function placeFor(account, create) {
+  const own = await containerFor(account, false);
+  if (own && account && (await signedInAs(own)) === account) return { store: own, who: account };
+  const plain = await signedInAs(DEFAULT_STORE);
+  if (!account || plain === account) return { store: DEFAULT_STORE, who: plain };
+  const made = own || (await containerFor(account, create));
+  if (made) return { store: made, who: await signedInAs(made), container: true };
+  return { store: DEFAULT_STORE, who: plain, single: true };
+}
 Abv.LOGOUT_URL = "https://id.abv.bg/logout";
 
-async function signedInAs() {
+async function signedInAs(store) {
   if (!browser.cookies) return "";
   try {
-    const c = await browser.cookies.get({ url: "https://home.abv.bg/", name: "_abv_home_auth_access" });
+    const q = { url: "https://home.abv.bg/", name: "_abv_home_auth_access" };
+    if (store && store !== DEFAULT_STORE) q.storeId = store;
+    const c = await browser.cookies.get(q);
     if (!c || typeof c.value !== "string" || c.value.length > 8192) return "";
     const part = c.value.split(".")[1];
     if (!part) return "";
@@ -330,13 +384,13 @@ async function setMailHost(email, host) {
 /* Which account an open webmail tab belongs to: the signed-in one, or, when
    ABV's marker can't be read, the only account (or the only one whose
    server is not known yet). */
-async function rememberMailHost(url) {
+async function rememberMailHost(url, store) {
   try {
     const u = new URL(url);
     if (u.protocol !== "https:" || !Abv.isMailHost(u.hostname) || !/^\/Mail\.html/.test(u.pathname)) return;
     const accs = await getAbvAccounts();
     const { map } = await mailHosts();
-    let who = await signedInAs();
+    let who = await signedInAs(store);
     /* Signed in to an ABV account this add-on doesn't check: not ours. */
     if (who && !accs.some((a) => a.email === who)) return;
     if (!who && accs.length === 1) who = accs[0].email;
@@ -353,7 +407,7 @@ async function rememberMailHost(url) {
 async function learnFromOpenTabs() {
   let tabs = [];
   try { tabs = await browser.tabs.query({ url: "https://*.abv.bg/Mail.html*" }); } catch (e) { tabs = []; }
-  for (const t of tabs || []) if (t && isMailboxUrl(t.url)) await rememberMailHost(t.url);
+  for (const t of tabs || []) if (t && isMailboxUrl(t.url)) await rememberMailHost(t.url, storeOf(t));
 }
 
 /* ---------- opening an email in ABV's webmail ----------
@@ -412,7 +466,7 @@ async function setLoginHint(email) {
    per open, so a refused or failed sign-out never loops. */
 async function signOutThenOpen(tabId, want) {
   if (!want.email || want.signedOut) { await setPending(tabId, null); return false; }
-  await setPending(tabId, { kind: "signout", email: want.email, fid: want.fid, mid: want.mid, until: Date.now() + SIGNIN_MS, signedOut: true });
+  await setPending(tabId, { kind: "signout", email: want.email, fid: want.fid, mid: want.mid, store: want.store, until: Date.now() + SIGNIN_MS, signedOut: true });
   await setLoginHint(want.email);
   await noteLastOpen({ route: "signout" });
   try { await browser.tabs.update(tabId, { url: Abv.LOGOUT_URL }); } catch (e) { /* tab gone */ }
@@ -446,17 +500,17 @@ function isWebmailPage(url) {
   try { const u = new URL(url); return u.protocol === "https:" && Abv.isMailHost(u.hostname) && u.pathname === "/Mail.html"; } catch (e) { return false; }
 }
 
-async function onTabComplete(tabId, url) {
+async function onTabComplete(tabId, url, store) {
   const p = await pendingOpens();
   const want = p[tabId];
-  if (!want) { if (isMailboxUrl(url)) rememberMailHost(url); return; }
+  if (!want) { if (isMailboxUrl(url)) rememberMailHost(url, store); return; }
   if (want.kind === "direct") {
     /* reused webmail tab: if it was sent away from the webmail, go through
        ABV's homepage, once */
     if (isWebmailPage(url)) { await setPending(tabId, null); return; }
     await noteLastOpen({ finalHostPath: hostPath(url) });
     if (want.restarted) { await setPending(tabId, null); return; }
-    await setPending(tabId, { kind: "home", email: want.email, fid: want.fid, mid: want.mid, until: Date.now() + PENDING_MS, restarted: true });
+    await setPending(tabId, { kind: "home", email: want.email, fid: want.fid, mid: want.mid, store: want.store, until: Date.now() + PENDING_MS, restarted: true });
     await noteLastOpen({ route: "home" });
     try { await browser.tabs.update(tabId, { url: Abv.HOME_URL }); } catch (e) { /* tab gone */ }
     return;
@@ -466,7 +520,7 @@ async function onTabComplete(tabId, url) {
   const host = new URL(url).hostname;
   /* The webmail of another profile: never take its server or open the
      email in it; sign that profile out instead (once). */
-  const who = await signedInAs();
+  const who = await signedInAs(want.store || store);
   if (want.email && who && who !== want.email) {
     await noteLastOpen({ wrongProfile: true, finalHostPath: hostPath(url) });
     await signOutThenOpen(tabId, want);
@@ -482,7 +536,7 @@ async function onTabComplete(tabId, url) {
 if (browser.tabs.onUpdated) {
   browser.tabs.onUpdated.addListener((tabId, info, tab) => {
     if (info.status !== "complete") return;
-    onTabComplete(tabId, (tab && tab.url) || "");
+    onTabComplete(tabId, (tab && tab.url) || "", storeOf(tab));
   });
 }
 if (browser.tabs.onRemoved) browser.tabs.onRemoved.addListener((tabId) => { setPending(tabId, null); });
@@ -503,57 +557,63 @@ async function openAfterAccess() {
 if (browser.permissions && browser.permissions.onAdded) browser.permissions.onAdded.addListener(() => { openAfterAccess(); });
 
 /* The open webmail tab on this server, if any. */
-async function openMailTab(host) {
+async function openMailTab(host, store) {
   if (!Abv.isMailHost(host)) return null;
   let tabs = [];
   try { tabs = await browser.tabs.query({ url: ["https://" + host + "/*"] }); } catch (e) { tabs = []; }
-  const mail = tabs.filter((t) => typeof t.url === "string" && t.url.startsWith("https://" + host + "/Mail.html"));
+  const mail = tabs.filter((t) => typeof t.url === "string" && t.url.startsWith("https://" + host + "/Mail.html") && storeOf(t) === (store || DEFAULT_STORE));
   return mail.find((t) => t.active) || mail[0] || null;
 }
 
 /* The one way every button opens ABV. target: optional { fid, mid }. */
 async function openAccount(email, background, target) {
   const t = target && typeof target === "object" ? { fid: Abv.cleanId(target.fid), mid: Abv.cleanId(target.mid) } : {};
-  const who = await signedInAs();
-  const account = email || who || (await firstAccountWithMail()) || "";
-  /* Another profile signed in (or no marker): an open webmail tab belongs
-     to that profile, or has no session, so it is never reused. */
+  const account = email || (await signedInAs(DEFAULT_STORE)) || (await firstAccountWithMail()) || "";
+  const place = await placeFor(account, true);
+  const who = place.who;
+  const store = place.store;
+  /* Another profile signed in (or no marker) in that cookie jar: an open
+     webmail tab there belongs to that profile, or has no session, so it is
+     never reused. */
   const sameProfile = !!who && who === account;
   let host = sameProfile ? await mailHostFor(account) : "";
   if (sameProfile && !host) { await learnFromOpenTabs(); host = await mailHostFor(account); }
-  const mailTab = host ? await openMailTab(host) : null;
+  const mailTab = host ? await openMailTab(host, store) : null;
   if (mailTab) {
     const props = { active: !background };
     if (t.fid || t.mid) props.url = Abv.mailUrl(host, t.fid, t.mid);
     await browser.storage.session.set({ abvLastOpen: { route: "direct", at: Date.now() } });
-    await setPending(mailTab.id, { kind: "direct", email: account, fid: t.fid, mid: t.mid, until: Date.now() + DIRECT_WATCH_MS });
+    await setPending(mailTab.id, { kind: "direct", email: account, fid: t.fid, mid: t.mid, store, until: Date.now() + DIRECT_WATCH_MS });
     const tab = await browser.tabs.update(mailTab.id, props);
     if (tab && !background && browser.windows) { try { await browser.windows.update(tab.windowId, { focused: true }); } catch (e) { /* none */ } }
     return { ok: true, opened: true };
   }
-  /* Another profile signed in: sign it out, then the sign-in page with this
-     address typed in; after signing in, on through НАПРЕД to the email. */
-  if (account && who && who !== account) {
+  /* Containers off and another profile signed in: sign it out, then the
+     sign-in page with this address typed in; after signing in, on through
+     НАПРЕД to the email. */
+  if (account && who && who !== account && place.single) {
     await setLoginHint(account);
     await browser.storage.session.set({ abvLastOpen: { route: "signout", at: Date.now() } });
-    const tab = await openTab(Abv.LOGOUT_URL, background, true);
-    if (tab) await setPending(tab.id, { kind: "signout", email: account, fid: t.fid, mid: t.mid, until: Date.now() + SIGNIN_MS, signedOut: true });
+    const tab = await openTab(Abv.LOGOUT_URL, background, store);
+    if (tab) await setPending(tab.id, { kind: "signout", email: account, fid: t.fid, mid: t.mid, store, until: Date.now() + SIGNIN_MS, signedOut: true });
     return { ok: true, opened: true, signIn: account };
   }
-  /* Through ABV's homepage: signed out, ABV's sign-in shows with your
-     address typed in; signed in, НАПРЕД takes you to the webmail. */
-  if (account && who !== account) await setLoginHint(account);
-  await browser.storage.session.set({ abvLastOpen: { route: "home", at: Date.now() } });
-  const tab = await openTab(Abv.HOME_URL, background, true);
-  if (tab) await setPending(tab.id, { kind: "home", email: account, fid: t.fid, mid: t.mid, until: Date.now() + PENDING_MS });
-  return { ok: true, opened: true };
+  /* Through ABV's homepage (in this account's container, if it has one):
+     signed out, ABV's sign-in shows with your address typed in; signed in,
+     НАПРЕД takes you to the webmail. */
+  const needSignIn = !!account && who !== account;
+  if (needSignIn) await setLoginHint(account);
+  await browser.storage.session.set({ abvLastOpen: { route: place.container ? "container" : "home", at: Date.now() } });
+  const tab = await openTab(Abv.HOME_URL, background, store);
+  if (tab) await setPending(tab.id, { kind: "home", email: account, fid: t.fid, mid: t.mid, store, container: !!place.container, until: Date.now() + (needSignIn ? SIGNIN_MS : PENDING_MS) });
+  return place.container && needSignIn ? { ok: true, opened: true, signInOnce: account } : { ok: true, opened: true };
 }
 
 /* The content script on home.abv.bg asks whether its tab has a pending
    open, and reports what it found (button found, pressed, other profile). */
 async function homePending(tabId) {
   const want = (await pendingOpens())[tabId];
-  return want && (want.kind === "home" || want.kind === "signout") ? { email: want.email } : null;
+  return want && (want.kind === "home" || want.kind === "signout") ? { email: want.email, container: want.container === true } : null;
 }
 async function homeReport(tabId, r) {
   const p = await pendingOpens();
@@ -565,19 +625,15 @@ async function homeReport(tabId, r) {
   await noteLastOpen(rep);
   /* The homepage shows another address and ABV's marker does not say it
      is this account: sign that profile out and sign in as this one. */
-  const signingOut = rep.wrongProfile && (await signedInAs()) !== want.email && (await signOutThenOpen(tabId, want));
+  const signingOut = rep.wrongProfile && (await signedInAs(want.store)) !== want.email && (await signOutThenOpen(tabId, want));
   return { ok: true, signingOut: !!signingOut };
 }
 
-async function openTab(url, background, fresh) {
-  let tabs = [];
-  if (!fresh) {
-    try { tabs = await browser.tabs.query({ url: ["https://home.abv.bg/*", "https://id.abv.bg/*"] }); } catch (e) { tabs = []; }
-  }
-  /* An open homepage or sign-in tab is reused, never a webmail tab. */
-  const other = tabs.find((t) => t.active) || tabs[0];
-  const tab = other ? await browser.tabs.update(other.id, { url, active: !background })
-    : await browser.tabs.create({ url, active: !background });
+/* Always a new tab, in the given cookie jar (container). */
+async function openTab(url, background, store) {
+  const props = { url, active: !background };
+  if (store && store !== DEFAULT_STORE) props.cookieStoreId = store;
+  const tab = await browser.tabs.create(props);
   if (tab && !background && browser.windows) {
     try { await browser.windows.update(tab.windowId, { focused: true }); } catch (e) { /* no window API */ }
   }
@@ -827,14 +883,17 @@ async function downloadAttachment(accountId, fid, id, aid, name) {
   /* The download needs the webmail's own session, so only with ABV's webmail
      open on your server (and not signed in to another account). Otherwise
      the email is opened there, to download it from ABV's page. */
-  const mailTab = await openMailTab(host);
+  const place = await placeFor(acc.email, false);
+  const mailTab = await openMailTab(host, place.store);
   const url = Abv.attachmentUrl(host, f, id, aid, name);
-  const who = await signedInAs();
+  const who = place.who;
   if (!url || !mailTab || (who && who !== acc.email)) {
     await openAccount(acc.email, false, { fid: f, mid: id });
     return { ok: true, opened: true };
   }
-  await browser.tabs.create({ url, active: false });
+  const props = { url, active: false };
+  if (place.store !== DEFAULT_STORE) props.cookieStoreId = place.store;
+  await browser.tabs.create(props);
   return { ok: true };
 }
 
@@ -851,7 +910,9 @@ async function abvDiagnose(email) {
   const stored = (await getAbvAccounts()).find((a) => a.email === email);
   if (!stored) return { ok: false, error: "Account not found." };
   await learnFromOpenTabs();
-  const who = await signedInAs();
+  const who = await signedInAs(DEFAULT_STORE);
+  const own = await containerFor(email, false);
+  const whoOwn = own ? await signedInAs(own) : "";
   let mailTabs = [];
   try { mailTabs = ((await browser.tabs.query({ url: "https://*.abv.bg/*" })) || []).map((t) => { try { const u = new URL(t.url); return u.hostname + u.pathname; } catch (e) { return ""; } }).filter(Boolean).slice(0, 10); } catch (e) { mailTabs = []; }
   const local = {
@@ -861,6 +922,8 @@ async function abvDiagnose(email) {
     accounts: (await getAbvAccounts()).length,
     mailServer: (await mailHostFor(email)) || "(not known)",
     abvSignedIn: who ? (who === email ? "this account" : "another account") : "(marker not readable or signed out)",
+    containers: await containersOn(),
+    ownContainer: own ? (whoOwn ? (whoOwn === email ? "signed in to this account" : "signed in to another account") : "not signed in") : "(none)",
     abvTabsOpen: mailTabs
   };
   let res;
