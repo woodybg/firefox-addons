@@ -193,11 +193,12 @@ async function t_open() {
   await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "507" } });
   const h = (await browser.storage.local.get("abvLoginHint")).abvLoginHint;
   ok(h && h.email === "me@abv.bg" && h.exp < Date.now() + 3 * 60000 && Object.keys(h).length === 2, "signed out: hint holds only the address, for 2 minutes");
-  /* other account signed in: never signed out by the add-on */
+  /* other account signed in: that profile is signed out first (see t_profiles) */
   window.__cookies = { _abv_home_auth_access: jwt("other@abv.bg", Date.now() / 1000 + 3600) };
   L.tabsCreated = [];
   await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "508" } });
-  eq(L.tabsCreated.map((t) => t.url), ["https://home.abv.bg/"], "other account signed in: homepage, never a sign-out");
+  eq(L.tabsCreated.map((t) => t.url), ["https://id.abv.bg/logout"], "other account signed in: its sign-out, then sign-in");
+  await browser.storage.session.remove("abvPendingOpen");
 
   /* access to all of abv.bg given from a popup click: the background opens it once */
   window.__cookies = { _abv_home_auth_access: jwt("me@abv.bg", Date.now() / 1000 + 3600) };
@@ -248,6 +249,116 @@ async function t_open() {
 }
 
 /* ABV's list answer in several shapes, and a broken one. */
+/* Two ABV profiles, one signed in on abv.bg at a time: an email of one
+   account never opens in the other profile's webmail. */
+async function t_profiles() {
+  const L = window.__log;
+  const jwt = (sub) => "x." + btoa(JSON.stringify({ sub, exp: Date.now() / 1000 + 3600 })).replace(/=+$/, "") + ".y";
+  const as = (who) => { window.__cookies = who ? { _abv_home_auth_access: jwt(who) } : {}; };
+  const tick = () => sleep(40);
+  const hosts = async () => (await browser.storage.local.get("abvMailHosts")).abvMailHosts || {};
+  const pend = async () => (await browser.storage.session.get("abvPendingOpen")).abvPendingOpen || {};
+  const hint = async () => (await browser.storage.local.get("abvLoginHint")).abvLoginHint || null;
+  const csListener = browser.runtime.onMessage._ls.find((f) => /abvHomePending/.test(String(f)));
+  const csHome = (msg) => csListener(msg, { id: browser.runtime.id, url: "https://home.abv.bg/", tab: { id: 99 } });
+  const complete = async (id, url) => { window.__tabById = { [id]: { id, url } }; await window.__tabUpdated(id, { status: "complete" }, { id, url }); await tick(); };
+  const reset = async (h) => {
+    L.tabsCreated = []; L.tabsUpdated = [];
+    await browser.storage.local.remove("abvLoginHint");
+    await browser.storage.session.remove(["abvPendingOpen", "abvLastOpen"]);
+    await browser.storage.local.set({ abvMailHosts: h || { "me@abv.bg": "nm80.abv.bg", "two@abv.bg": "nm80.abv.bg" } });
+  };
+  FX.reset();
+  await send({ type: "abvSignIn", email: "me@abv.bg", password: "right" });
+  await send({ type: "abvSignIn", email: "two@abv.bg", password: "right" });
+  const mailTab = [{ id: 7, windowId: 1, active: false, url: "https://nm80.abv.bg/Mail.html" }];
+
+  /* 1. the email's own profile is signed in: its webmail tab is reused */
+  await reset(); as("me@abv.bg"); window.__tabs = mailTab;
+  let r = await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "601" } });
+  ok(!L.tabsCreated.length && L.tabsUpdated[0][0] === 7 && L.tabsUpdated[0][1].url === "https://nm80.abv.bg/Mail.html#message:fid/10:mid/601" && !r.signIn,
+    "matching profile: its open webmail tab moves to the email");
+  ok(!(await hint()), "matching profile: no sign-in hint");
+
+  /* 2. another profile signed in, its webmail tab open (same server) */
+  await reset(); as("two@abv.bg"); window.__tabs = mailTab;
+  r = await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "602" } });
+  ok(!L.tabsUpdated.some((u) => u[0] === 7), "other profile signed in: its webmail tab is not touched");
+  eq(L.tabsCreated.map((t) => t.url), ["https://id.abv.bg/logout"], "other profile signed in: a new tab signs it out");
+  ok(r && r.ok && r.signIn === "me@abv.bg", "popup told which address to sign in as");
+  ok((await hint()) && (await hint()).email === "me@abv.bg", "this address will be typed in on the sign-in page");
+  let p = (await pend())[99];
+  ok(p && p.kind === "signout" && p.email === "me@abv.bg" && p.mid === "602" && p.until - Date.now() > 290000, "pending open kept for 5 minutes for signing in");
+  eq(await csListener({ type: "abvHomePending" }, { id: browser.runtime.id, url: "https://id.abv.bg/login", tab: { id: 99 } }), { email: "me@abv.bg" },
+    "sign-in page script told which address to sign in as");
+  ok(csListener({ type: "abvHomeReport", wrongProfile: true }, { id: browser.runtime.id, url: "https://id.abv.bg/login", tab: { id: 99 } }) === undefined,
+    "reports only accepted from ABV's homepage");
+  /* ABV's sign-out leads to its sign-in page: the tab waits there */
+  await complete(99, "https://id.abv.bg/login?redirect=home");
+  ok(!L.tabsUpdated.length && (await pend())[99].kind === "home", "signed out, on ABV's sign-in page: the tab waits there");
+  /* you sign in as this account; ABV's homepage; НАПРЕД; the webmail */
+  as("me@abv.bg");
+  await complete(99, "https://home.abv.bg/");
+  ok(!L.tabsUpdated.length, "homepage after sign-in: waits for НАПРЕД");
+  await complete(99, "https://nm80.abv.bg/Mail.html");
+  eq(L.tabsUpdated, [[99, { url: "https://nm80.abv.bg/Mail.html#message:fid/10:mid/602" }]], "signed in as this account: that email opens");
+  eq((await hosts())["me@abv.bg"], "nm80.abv.bg", "server kept for this account");
+  ok(!(await pend())[99], "pending open done");
+
+  /* 2b. the sign-out ends somewhere else: on to home.abv.bg's sign-in */
+  await reset(); as("two@abv.bg"); window.__tabs = [];
+  await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "603" } });
+  as("");
+  await complete(99, "https://www.abv.bg/");
+  eq(L.tabsUpdated, [[99, { url: "https://home.abv.bg/" }]], "sign-out ended on another page: home.abv.bg's sign-in opens");
+  /* 2c. the sign-out page stays: after a moment, home.abv.bg */
+  await reset(); as("two@abv.bg");
+  SIGNOUT_WAIT_MS = 60;
+  await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "604" } });
+  as("");
+  await complete(99, "https://id.abv.bg/logout");
+  ok(!L.tabsUpdated.length, "sign-out page still showing: wait a moment");
+  await sleep(150);
+  eq(L.tabsUpdated, [[99, { url: "https://home.abv.bg/" }]], "sign-out page stayed: home.abv.bg's sign-in opens");
+  SIGNOUT_WAIT_MS = 2500;
+  /* 2d. you sign in as the other profile again: no loop */
+  await complete(99, "https://home.abv.bg/");
+  as("two@abv.bg");
+  L.tabsUpdated = [];
+  await complete(99, "https://nm80.abv.bg/Mail.html");
+  ok(!L.tabsUpdated.length && !(await pend())[99], "signed in as the other profile again: left alone, no second sign-out");
+  ok(!(await hosts())["me@abv.bg"] || (await hosts())["me@abv.bg"] === "nm80.abv.bg", "other profile's server not taken");
+
+  /* 3. nobody signed in (or marker unreadable): a webmail tab is not reused */
+  await reset(); as(""); window.__tabs = mailTab;
+  r = await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "605" } });
+  ok(!L.tabsUpdated.length && L.tabsCreated.map((t) => t.url).join() === "https://home.abv.bg/" && !r.signIn,
+    "nobody signed in: homepage (its sign-in), webmail tab not reused");
+  ok((await hint()) && (await hint()).email === "me@abv.bg", "nobody signed in: address typed in on the sign-in");
+  /* the homepage turns out to show another profile: signed out, then sign in */
+  const rep = await csHome({ type: "abvHomeReport", buttonFound: true, clicked: false, wrongProfile: true });
+  ok(rep && rep.signingOut && L.tabsUpdated[0][1].url === "https://id.abv.bg/logout" && (await pend())[99].kind === "signout",
+    "homepage shows another profile: it is signed out");
+  /* 3b. marker unreadable, НАПРЕД pressed, webmail of another profile reached */
+  await reset({}); as(""); window.__tabs = [];
+  await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "606" } });
+  as("two@abv.bg");
+  await complete(99, "https://nm12.abv.bg/Mail.html");
+  eq(await hosts(), {}, "another profile's webmail: its server is not taken as yours");
+  ok(L.tabsUpdated.length === 1 && L.tabsUpdated[0][1].url === "https://id.abv.bg/logout", "another profile's webmail: the email is not opened there, that profile is signed out");
+
+  /* 4. matching marker but the homepage text shows another address: nothing signed out */
+  await reset(); as("me@abv.bg"); window.__tabs = [];
+  await send({ type: "openAccount", email: "me@abv.bg", target: { fid: "10", mid: "607" } });
+  const rep2 = await csHome({ type: "abvHomeReport", buttonFound: true, clicked: false, wrongProfile: true });
+  ok(rep2 && !rep2.signingOut && !L.tabsUpdated.length, "marker says this account: never signed out on page text alone");
+
+  window.__tabs = []; as("");
+  await browser.storage.session.remove(["abvPendingOpen", "abvLastOpen"]);
+  await browser.storage.local.remove(["abvLoginHint", "abvMailHosts"]);
+  await send({ type: "abvRemove", email: "two@abv.bg" });
+}
+
 async function t_shapes() {
   const norm = (json) => Abv.findMessageArray(json).map((m) => Abv.normalizeMessage(m, "10")).filter(Boolean);
   /* ABV's real list rows (field names from a real account, values made up) */
@@ -532,7 +643,7 @@ async function t_v116() {
 }
 
 (async () => {
-  for (const t of [t_util, t_abvParse, t_shapes, t_abv, t_listProblem, t_open, t_prefill, t_messages, t_options11, t_reading, t_folders_snooze, t_v116]) {
+  for (const t of [t_util, t_abvParse, t_shapes, t_abv, t_listProblem, t_open, t_profiles, t_prefill, t_messages, t_options11, t_reading, t_folders_snooze, t_v116]) {
     try { await t(); } catch (e) { results.push({ ok: false, name: t.name + " threw: " + e.message + " " + (e.stack || "").split("\n")[1] }); }
   }
   window.__done = true;

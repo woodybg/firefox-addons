@@ -84,7 +84,16 @@ function openAccount(acc, background, m) {
       done();
     });
   }
-  return send(msg).catch(() => null).finally(done);
+  return send(msg).catch(() => null).then((res) => {
+    /* Another ABV profile was signed in on abv.bg: say so (the tab that
+       opened asks for this account's sign-in). */
+    if (res && typeof res.signIn === "string" && res.signIn) {
+      toast("Sign in to " + res.signIn + " on abv.bg to open this email");
+      setTimeout(done, 1800);
+      return;
+    }
+    done();
+  });
 }
 
 /* The subject in the reading view: a real link to the email in ABV's

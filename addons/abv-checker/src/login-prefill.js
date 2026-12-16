@@ -9,9 +9,12 @@
    НАПРЕД button that opens your mailbox. If the page shows that account's
    address, it presses НАПРЕД once (found by its text only). Not found within
    3 seconds: a small bar asks you to press it. Another address shown: it
-   presses nothing and says so. */
+   presses nothing and tells ABV Checker, which signs that profile out so you
+   can sign in as the right one. On ABV's sign-in form (id.abv.bg or
+   home.abv.bg) in such a tab, a small bar says which address to sign in as. */
 (() => {
-  if (location.hostname !== "home.abv.bg" || !browser.runtime || !browser.runtime.sendMessage) return;
+  if (!/^(home|id)\.abv\.bg$/.test(location.hostname) || !browser.runtime || !browser.runtime.sendMessage) return;
+  const onHome = location.hostname === "home.abv.bg";
   const WORD = "НАПРЕД";
   const visible = (e) => !!(e.getClientRects().length && getComputedStyle(e).visibility !== "hidden");
   const label = (e) => ((e.tagName === "INPUT" ? e.value : e.textContent) || "").trim().toUpperCase();
@@ -43,15 +46,24 @@
     if (!want || typeof want.email !== "string") return;
     const email = want.email.toLowerCase();
     const started = Date.now();
+    const signInBar = () => bar("ABV Checker: sign in as " + want.email + " and your email will open.");
     const look = () => {
-      /* ABV's sign-in form: the other job fills in the address; wait. */
-      if (document.getElementById("password")) { if (Date.now() - started < 3000) setTimeout(look, 150); return; }
+      /* ABV's sign-in form: the other job fills in the address; say which
+         address to sign in as, and wait. */
+      if (document.getElementById("password") || (!onHome && document.getElementById("username"))) {
+        signInBar();
+        if (onHome && Date.now() - started < 3000) setTimeout(look, 150);
+        return;
+      }
+      if (!onHome) { if (Date.now() - started < 3000) setTimeout(look, 150); return; }
       const btn = findButton();
       if (btn) {
         const seen = addresses();
         if (email && seen.length && !seen.includes(email)) {
-          report({ buttonFound: true, clicked: false, wrongProfile: true });
-          bar("ABV Checker: abv.bg is signed in to another profile. Use \"Влез с друг профил\" to sign in as " + want.email + ", then press НАПРЕД and your email will open.");
+          report({ buttonFound: true, clicked: false, wrongProfile: true }).then((r) => {
+            bar(r && r.signingOut ? "ABV Checker: abv.bg is signed in to another profile. Signing it out so you can sign in as " + want.email + "."
+              : "ABV Checker: abv.bg is signed in to another profile. Use \"Влез с друг профил\" to sign in as " + want.email + ", then press НАПРЕД and your email will open.");
+          });
           return;
         }
         report({ buttonFound: true, clicked: true });
