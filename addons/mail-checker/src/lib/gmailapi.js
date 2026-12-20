@@ -98,7 +98,7 @@ GApi.addAccount = async function (clientId) {
 GApi.reconnect = async function (clientId, email) {
   const { token, expiresIn } = await GApi.authorize(clientId, true, email);
   const prof = await GApi.raw(token, "profile");
-  if (MC.cleanEmail(prof && prof.emailAddress) !== email) throw new Error("You picked a different Google account.");
+  if (MC.cleanEmail(prof && prof.emailAddress) !== email) throw new Error("You picked a different Google account. Pick " + email + " to sign it in again.");
   await saveToken(email, token, expiresIn);
 };
 

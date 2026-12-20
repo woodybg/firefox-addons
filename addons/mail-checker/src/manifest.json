@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Mail Checker for ABV and Gmail",
   "short_name": "Mail Checker",
-  "version": "2.2.13",
+  "version": "2.2.14",
   "description": "Unread mail for ABV.bg and Gmail: read, archive, delete and reply from the toolbar. No passwords stored, no tracking, no third-party requests.",
   "browser_specific_settings": {
     "gecko": {
