@@ -74,7 +74,11 @@ GApi.authorize = async function (clientId, interactive, loginHint) {
   if (r.origin !== new URL(redirect).origin) throw new Error("Unexpected sign-in answer.");
   const p = new URLSearchParams(r.hash.replace(/^#/, ""));
   if (p.get("state") !== state) throw new Error("Sign-in answer did not match. Try again.");
-  if (p.get("error")) throw new Error("Google said: " + MC.cleanText(p.get("error"), 60));
+  if (p.get("error")) {
+    const err = new Error("Google said: " + MC.cleanText(p.get("error"), 60));
+    err.googleError = p.get("error");
+    throw err;
+  }
   const token = p.get("access_token") || "";
   const scopes = (p.get("scope") || "").split(" ");
   if (!/^[A-Za-z0-9._\-~+/]{20,4096}=*$/.test(token)) throw new Error("Google did not return a key.");
@@ -118,21 +122,50 @@ GApi.removeAccount = async function (email) {
   }
 };
 
+const TEMPORARY = ["temporarily_unavailable", "server_error"];
+
+/* Asks Google for a new key without showing anything. When there is no connection
+   Firefox reports the same "Requires user interaction" as when a sign-in is really
+   needed, so without an answer from Google itself we check that Google can be
+   reached. If it cannot, that is a connection problem, not a lost sign-in. */
+async function silentKey(clientId, email) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await GApi.authorize(clientId, false, email);
+    } catch (e) {
+      if (TEMPORARY.includes(e && e.googleError)) throw new Error("Google is not answering right now.");
+      if ((e && e.googleError) || attempt) return null;
+      try {
+        await GApi.raw("connection-check", "profile");
+      } catch (probe) {
+        if (!(probe instanceof NeedsSignIn)) throw new Error("Could not reach Google.");
+      }
+      /* Google is reachable (it refused the dummy key). The connection may have
+         come back a moment ago, so ask once more. */
+    }
+  }
+}
+
+/* "" = a sign-in is needed. Throws when Google could not be reached. */
 GApi.token = async function (clientId, email) {
   const t = (await tokens())[email];
   if (t && t.exp > Date.now() + 60000) return t.token;
+  if (!MC.cleanClientId(clientId)) return "";
+  const r = await silentKey(clientId, email);
+  if (!r) return "";
+  /* Google could answer for a different signed-in account: check whose key it is. */
+  let prof;
   try {
-    const r = await GApi.authorize(clientId, false, email);
-    /* Google could answer for a different signed-in account: check whose key it is. */
-    const prof = await GApi.raw(r.token, "profile");
-    if (MC.cleanEmail(prof && prof.emailAddress) !== email) return "";
-    /* The account may have been removed while we were asking. */
-    if (!(await GApi.getAccounts()).includes(email)) return "";
-    await saveToken(email, r.token, r.expiresIn);
-    return r.token;
+    prof = await GApi.raw(r.token, "profile");
   } catch (e) {
-    return "";
+    if (e instanceof NeedsSignIn) return "";
+    throw e;
   }
+  if (MC.cleanEmail(prof && prof.emailAddress) !== email) return "";
+  /* The account may have been removed while we were asking. */
+  if (!(await GApi.getAccounts()).includes(email)) return "";
+  await saveToken(email, r.token, r.expiresIn);
+  return r.token;
 };
 
 class NeedsSignIn extends Error {}
