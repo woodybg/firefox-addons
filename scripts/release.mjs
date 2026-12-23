@@ -95,10 +95,12 @@ function writeIndex(data) {
 </head>
 <body>
   <h1>Firefox add-ons</h1>
+  <p>Mail Checker shows your unread Gmail and ABV mail in Firefox, and lets you read, sort and answer Gmail from the toolbar. ABV Checker shows and opens unread ABV mail.</p>
   <ul>
 ${rows}
   </ul>
   <p>Open this page in Firefox and click a name to install. Updates arrive by themselves.</p>
+  <p><a href="privacy.html">Privacy policy</a></p>
 </body>
 </html>
 `;
