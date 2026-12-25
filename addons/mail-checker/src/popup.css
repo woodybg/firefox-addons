@@ -343,7 +343,8 @@ body.compact .quick { top: 5px; }
 .read-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .read-addr { color: var(--muted); margin-left: 6px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 /* Gmail web: a quiet underlined "Unsubscribe" right after the sender, in the list and in an open email. */
-.unsub { flex: none; margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; white-space: nowrap; }
+/* not selectable: a double click would highlight the word */
+.unsub { user-select: none; flex: none; margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; white-space: nowrap; }
 .unsub-link {
   padding: 0; border: 0; background: none; color: inherit;
   font: inherit; text-decoration: underline; cursor: pointer;

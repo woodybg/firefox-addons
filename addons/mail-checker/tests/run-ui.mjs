@@ -453,6 +453,7 @@ for (const [name, opts, vp] of [["light", {}], ["dark", { dark: true }], ["compa
   await settle(up, 200);
   let u = await unsubs();
   check(u.length === 1 && u[0].how === "post" && u[0].target.https === "https://list.example/u?b=2" && u[0].mid === "19a0000000000003", "one press sends the request, a double press only one; one-click way chosen");
+  check(await up.evaluate(() => String(getSelection())) === "", "a double press highlights no text");
   check(await up.isVisible("#pane-list") && await up.isHidden("#menu"), "no question asked and the email is not opened");
   check((await up.textContent("#toast-text")) === "Unsubscribing from Elena Dimitrova" && (await up.textContent("#toast-undo")) === "Undo", "toast names the sender and offers Undo");
   check((await row.locator(".unsub").textContent()) === "Unsubscribing…", "row says Unsubscribing");

@@ -517,6 +517,9 @@ for (const dark of [false, true]) {
   await up.waitForTimeout(200);
   const m = await up.evaluate(() => window.__sent.filter((x) => x.type === "unsubscribe"));
   check(m.length === 1 && m[0].url === "https://bank.example/leave?c=1" && (await up.textContent("#toast-text")) === "Opened the sender's page in a new tab. Finish there.", "opened email: Unsubscribe opens the sender's page and says to finish there");
+  await up.dblclick(".read-from .unsub-link");
+  check(await up.evaluate(() => String(getSelection())) === "", "a double press highlights no text");
+  check(await up.evaluate(() => getComputedStyle(document.querySelector(".read-addr")).userSelect) !== "none", "sender address stays selectable");
   await up.keyboard.press("k");
   await up.waitForSelector(".read-subject:has-text('Среща')");
   await up.waitForSelector("iframe.mail-frame");
