@@ -85,6 +85,19 @@ function openSettings() {
   if (!isSidebar) window.close();
 }
 
+/* A Google sign-in account whose permission ran out: open Google's window for that
+   address straight away. The background runs it, because this popup closes as soon
+   as Google's window takes focus. Without a Client ID the setup lives in Settings. */
+function signInWithGoogle(acc) {
+  if (!MC.cleanClientId(ui.opts.apiClientId)) { openSettings(); return; }
+  toast("Opening Google sign-in for " + acc.email + "…");
+  send({ type: "apiSignInFromPopup", email: acc.email, quiet: isSidebar }).then((r) => {
+    if (r && r.ok) toast("Signed in as " + acc.email + ".");
+    else if (r && r.needsSettings) openSettings();
+    else toast((r && r.error) || "Google sign-in did not finish.", true);
+  }, () => {});
+}
+
 /* ---------- look ---------- */
 
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
@@ -438,7 +451,12 @@ function renderList() {
       section.classList.add("folded");
     } else if (acc.error) {
       const note = el("div", "note error", acc.error + " ");
-      if (acc.service === "abv" || acc.needsSignIn) {
+      if (acc.needsSignIn && acc.mode === "api") {
+        const fix = el("button", "link", "Sign in with Google");
+        fix.type = "button";
+        fix.addEventListener("click", () => signInWithGoogle(acc));
+        note.append(fix);
+      } else if (acc.service === "abv" || acc.needsSignIn) {
         const fix = el("button", "link", "Sign in again");
         fix.type = "button";
         fix.addEventListener("click", openSettings);

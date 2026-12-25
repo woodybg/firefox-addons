@@ -317,6 +317,28 @@ for (const dark of [false, true]) {
   check(await sp.isHidden("#acct-menu") && (await sp.evaluate(() => (window.__opens || []).length)) === 1, "with one account clicking the address opens Gmail, no menu");
   await sp.close();
 }
+{
+  // Expired Google sign-in: the popup's button asks Google for that address, without going to Settings.
+  const expired = (clientId) => `(() => { const o = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => {
+    if (m.type === "apiSignInFromPopup") { window.__signIns = (window.__signIns || []).concat([m]); return { ok: false, error: "You picked a different Google account. Pick " + m.email + " to sign it in again." }; }
+    const r = await o(m); if ((m.type === "getState" || m.type === "check") && r && r.accounts) Object.assign(r.accounts[0], { error: "Google sign-in needed.", needsSignIn: true, messages: [], unread: 0 }); return r; }; })();`;
+  const all = { popupView: "all", apiClientId: "123456789012-abcdefghijklmnop.apps.googleusercontent.com" };
+  let sp = await popupPage({ init: expired(), options: all });
+  const btn = sp.locator(".account[data-acc='gmail:maria.petrova@gmail.com'] .note.error button");
+  check((await btn.textContent()) === "Sign in with Google", "expired Google account offers Sign in with Google");
+  await btn.click();
+  await settle(sp, 200);
+  const si = await sp.evaluate(() => window.__signIns);
+  check(si && si.length === 1 && si[0].email === "maria.petrova@gmail.com", "Sign in with Google asks for that account's address");
+  check(!(await sp.evaluate(() => window.__log.optionsOpened)), "Sign in with Google does not open Settings");
+  check((await sp.textContent("#toast-text")).includes("different Google account"), "wrong account picked shows a plain error");
+  await sp.close();
+  sp = await popupPage({ init: expired(), options: { popupView: "all" } });
+  await sp.click(".account[data-acc='gmail:maria.petrova@gmail.com'] .note.error button");
+  await settle(sp, 200);
+  check(await sp.evaluate(() => window.__log.optionsOpened && !(window.__signIns || []).length), "without a Client ID the button still opens Settings");
+  await sp.close();
+}
 
 const OVERRIDE = () => { const o = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => {
   if (m.type === "apiList") return ["maria.petrova@gmail.com"]; if (m.type === "abvList") return ["maria@abv.bg"]; if (m.type === "apiRedirect") return "https://8f2c1d0e9a.extensions.allizom.org/"; return o(m); }; };

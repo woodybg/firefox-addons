@@ -645,6 +645,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     case "apiRedirect": return Promise.resolve(browser.identity ? GApi.redirectUrl() : "");
     case "apiAdd": return apiAdd();
     case "apiReconnect": return apiReconnect(MC.cleanEmail(msg.email));
+    case "apiSignInFromPopup": return apiSignInFromPopup(MC.cleanEmail(msg.email), !!msg.quiet);
     case "apiRemove": return idle().then(() => GApi.removeAccount(MC.cleanEmail(msg.email))).then(() => { checkAll(); return { ok: true }; });
     default: return undefined;
   }
@@ -690,6 +691,27 @@ async function apiReconnect(email) {
   } catch (e) {
     return { ok: false, error: MC.cleanText(String(e && e.message || "Sign-in was cancelled."), 200) };
   }
+}
+
+/* The popup's "Sign in with Google" button. The popup usually closes when Google's
+   window opens, so a failure is also shown as a notification (not for the sidebar,
+   which stays open and shows it itself, and not when the person closed the window). */
+async function apiSignInFromPopup(email, quiet) {
+  if (!email || !(await GApi.getAccounts()).includes(email)) return { ok: false, error: "This account is not set up for Google sign-in." };
+  const opts = await MC.getOptions();
+  if (!MC.cleanClientId(opts.apiClientId)) return { ok: false, needsSettings: true };
+  const r = await apiReconnect(email);
+  if (!r.ok && !quiet && !/cancel|denied|closed/i.test(r.error || "")) {
+    try {
+      await browser.notifications.create("mc-signin-" + Date.now().toString(36), {
+        type: "basic",
+        iconUrl: browser.runtime.getURL("icons/icon-96.png"),
+        title: MC.cleanText("Google sign-in did not finish for " + email, 100),
+        message: MC.cleanText(r.error || "Try Sign in with Google again.", 200)
+      });
+    } catch (e) { /* notifications may be blocked */ }
+  }
+  return r;
 }
 
 async function idle() {

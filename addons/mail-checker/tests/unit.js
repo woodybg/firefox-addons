@@ -311,6 +311,39 @@ async function t_background_api() {
     ok(!a.ok && /Google sign-in/.test(a.error), "undo archive refused for no-setup accounts");
   }
 
+  /* key expired: a lost connection is not a lost sign-in */
+  {
+    const okFlow = window.__authFlow;
+    const okApi = FX.apiHandler;
+    const meNow = async () => (await checkAll()).accounts.find((x) => x.email === "me@company.com");
+    const google = (error) => async (o) => "https://abc123.extensions.allizom.org/#state=" + new URL(o.url).searchParams.get("state") + "&error_subtype=access_denied&error=" + error;
+    const firefoxSays = async () => { throw new Error("Requires user interaction"); };
+
+    await GApi.forget("me@company.com");
+    window.__authFlow = firefoxSays;
+    FX.apiHandler = async () => { throw new TypeError("NetworkError"); };
+    let x = await meNow();
+    ok(!x.needsSignIn && x.error === "Could not reach Gmail.", "offline at renewal: no sign-in request " + x.error);
+
+    FX.apiHandler = okApi;
+    x = await meNow();
+    ok(x.needsSignIn, "Google reachable but Firefox needs a window: sign-in requested");
+
+    window.__authFlow = google("interaction_required");
+    x = await meNow();
+    ok(x.needsSignIn, "Google refuses silently: sign-in requested");
+
+    window.__authFlow = google("temporarily_unavailable");
+    x = await meNow();
+    ok(!x.needsSignIn && x.error, "Google temporarily down: no sign-in request");
+
+    let calls = 0;
+    window.__authFlow = async (o) => { if (!calls++) throw new Error("Requires user interaction"); return okFlow(o); };
+    x = await meNow();
+    ok(!x.error && calls === 2, "connection back a moment later: renewed without asking");
+    window.__authFlow = okFlow;
+  }
+
   /* label switcher: one label on demand, not saved into the state */
   queries.length = 0;
   const v = await browser.runtime.sendMessage({ type: "view", accountId: me.id, label: "starred" });
