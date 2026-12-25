@@ -606,6 +606,56 @@ for (const w of [900, 1300]) {
   await op.close();
 }
 check(settingsErrors.length === 0, "no script errors on the settings page: " + settingsErrors.join(" | "));
+// "Show more" at the end of a mailbox
+{
+  for (const dark of [false, true]) {
+    const q = await popupPage({ dark, init: "window.__moreInit = true;" });
+    const row = q.locator(".more-row");
+    check((await row.textContent()) === "Show more (11)", "end of the list reads Show more (11)");
+    await q.evaluate(() => { document.getElementById("list").scrollTop = 9999; });
+    await settle(q, 200);
+    await q.screenshot({ path: out + "/more-" + (dark ? "dark" : "light") + ".png" });
+    if (!dark) {
+      const top = await q.evaluate(() => document.getElementById("list").scrollTop);
+      await q.evaluate(() => { window.__moreFails = true; window.__moreWait = new Promise((r) => { window.__moreGo = r; }); });
+      await row.click();
+      check(await q.locator(".note", { hasText: "Loading…" }).count() === 1 && await row.count() === 0, "quiet Loading… while the next emails come");
+      await q.evaluate(() => window.__moreGo());
+      await settle(q, 200);
+      check((await q.textContent(".more-failed .error")) === "Could not reach Gmail." && (await row.textContent()) === "Try again" && await q.locator(".row").count() === 3, "failure says so, offers Try again and keeps the list");
+      await q.evaluate(() => { window.__moreFails = false; });
+      await row.focus();
+      await q.keyboard.press("Enter");
+      await settle(q, 200);
+      check(await q.isVisible("#pane-list") && await q.locator(".row").count() === 14, "Enter on the row loads the rest, no email opened");
+      check(await q.locator(".more-row, .link-row").count() === 0, "no row at the end when nothing is left");
+      check(await q.evaluate(() => document.getElementById("list").scrollTop) >= top, "list keeps its place");
+      await q.keyboard.press("0");
+      await settle(q, 200);
+      check(await q.locator(".account").count() === 3 && await q.locator(".more-row").count() === 0, "All accounts shows the loaded emails too");
+      const web = await popupPage({ init: "window.__moreInit = true; window.__webRest = true;" });
+      await web.keyboard.press("0");
+      await settle(web, 200);
+      check((await web.locator(".more-row").count()) === 1 && (await web.locator(".link-row", { hasText: "7 more in Gmail" }).count()) === 1, "All accounts: Show more with sign-in, N more in Gmail without");
+      await web.click(".more-row");
+      await settle(web, 200);
+      check((await web.evaluate(() => window.__mores.length)) === 1 && await web.locator(".account >> nth=0 >> .row").count() === 14 && await web.locator(".account >> nth=1 >> .row").count() === 2, "All accounts: only the pressed mailbox gets longer");
+      // a label on screen refills when its emails leave it
+      await web.evaluate(() => { const real = window.__sendMessageOverride; window.__views = []; window.__sendMessageOverride = async (m) => { const r = await real(m); if (m.type === "view") Object.assign(r.account, { unread: 9, more: true, approx: true }); return r; }; });
+      await web.evaluate(() => switchView("gmail:maria.petrova@gmail.com", "important"));
+      await settle(web, 150);
+      check((await web.textContent(".more-row")) === "Show more (about 8)", "an estimated count says about");
+      await web.click(".more-row");
+      await settle(web, 150);
+      await web.hover(".row");
+      await web.locator(".row button[aria-label^='Mark as read']").click();
+      await settle(web, 1000);
+      check(await web.evaluate(() => window.__views.map((m) => m.want || 0).join()) === "0,26,26" && await web.locator(".row").count() === 1, "label view: longer list asked for, refilled after an email is read");
+      await web.close();
+    }
+    await q.close();
+  }
+}
 await browser.close();
 check(errors.length === 0, "no script errors on any page: " + errors.join(" | "));
 let fail = 0;

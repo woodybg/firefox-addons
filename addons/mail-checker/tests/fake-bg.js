@@ -26,7 +26,22 @@
 <p><a class="btn" href="https://maps.example/route">See the route</a></p><img src="https://tracker.example/open.gif" width="1" height="1"><p>Georgi</p></div></body></html>`;
   window.__sendMessageOverride = async (msg) => {
     switch (msg.type) {
-      case "getState": case "check": return JSON.parse(JSON.stringify(state));
+      case "opened": return true;
+      case "more": window.__mores = (window.__mores || []).concat([msg]); {
+        if (window.__moreWait) await window.__moreWait;
+        if (window.__moreFails) return { ok: false, error: "Could not reach Gmail." };
+        const a = state.accounts.find((x) => x.id === msg.accountId);
+        const names = ["Ivan Petrov", "Trail Club", "Nadia Koleva", "City Library", "Petar Stoyanov"];
+        for (let i = 0; i < 25 && a.messages.length < a.unread; i++) {
+          const n = a.messages.length + 1;
+          a.messages.push({ id: "19a00000000001" + String(n).padStart(2, "0"), key: "a:x" + n, from: names[n % 5], fromEmail: "p" + (n % 5) + "@example.com", subject: "Earlier email " + n, snippet: "A short preview of the email.", time: ago(60 * 24 * n), url: a.inboxUrl });
+        }
+        a.more = a.messages.length < a.unread;
+      } return { ok: true };
+      case "getState": case "check":
+        if (window.__moreInit && state.accounts[0].more === undefined) state.accounts[0].more = true;
+        if (window.__webRest) state.accounts[1].unread = 9;
+        return JSON.parse(JSON.stringify(state));
       case "dndState": return { active: false, until: 0 };
       case "ack": return true;
       case "read":

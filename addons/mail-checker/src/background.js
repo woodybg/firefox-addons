@@ -53,10 +53,145 @@ async function checkAccount(opts, acc, ctx) {
   return null;
 }
 
+/* ---------- how much is listed, and refilling ----------
+   Each account lists the newest few unread emails. When some leave the list
+   (read, archived, deleted, snoozed) the next ones are fetched, and "Show more"
+   makes the list longer for as long as the popup stays open. */
+
+const REFILL_MS = 700;
+const GONE_MS = 2 * 60000;
+const gone = new Map();        /* "account|email" -> { key, at }: taken off the list here a moment ago */
+const refillTimers = new Map();
+const changeCount = new Map(); /* account id -> counter of changes a running fetch may have missed */
+
+/* Edits of the stored list one after another, each on the latest version. */
+let stateQueue = Promise.resolve();
+function withState(fn) {
+  const run = stateQueue.then(async () => fn(await getState()));
+  stateQueue = run.catch(() => {});
+  return run;
+}
+
+function noteChange(accountId) {
+  changeCount.set(accountId, (changeCount.get(accountId) || 0) + 1);
+}
+
+function noteGone(acc, ids) {
+  for (const id of ids) {
+    const m = (acc.messages || []).find((x) => x.id === id);
+    gone.set(acc.id + "|" + id, { key: m ? m.key : "", at: Date.now() });
+  }
+}
+
+/* The options plus what the list should leave out, reuse and how long it should be. */
+async function listOpts(opts) {
+  for (const [k, g] of gone) if (g.at < Date.now() - GONE_MS) gone.delete(k);
+  const now = Date.now();
+  const state = await getState();
+  const known = {};
+  for (const a of (state && state.accounts) || []) if (a.mode === "api") known[a.id] = new Map((a.messages || []).map((m) => [m.id, m]));
+  return Object.assign({}, opts, {
+    listWant: popupOpen() ? await sessionGet("listWant", {}) : {},
+    hidden: new Set((await getSnoozed()).filter((s) => s.until > now).map((s) => s.accountId + "|" + s.id)),
+    gone,
+    known
+  });
+}
+
+/* Last look before a fetched list is stored: things may have changed while it was on its way. */
+async function dropGone(accounts) {
+  for (const acc of accounts) {
+    if (acc.service !== "gmail" || !Array.isArray(acc.messages)) continue;
+    const before = acc.messages.length;
+    acc.messages = acc.messages.filter((m) => !MC.isGone({ gone }, acc.id, m));
+    acc.unread = Math.max(0, (acc.unread || 0) - (before - acc.messages.length));
+  }
+  await hideSnoozed(accounts);
+}
+
+async function fetchList(opts, acc, labels) {
+  const r = acc.mode === "api" ? await GApi.check(opts, acc.email, labels)
+    : await Gmail.checkSlot(acc.index, opts, null, labels);
+  return r && r.email === acc.email ? r : null;
+}
+
+/* Fetches one Gmail account again and stores it. No notifications or sounds. */
+async function refreshAccount(accountId, want) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { acc } = await findAccount(accountId);
+    if (!acc || acc.service !== "gmail" || acc.error) return { ok: false, error: "Account not available." };
+    const seenChange = changeCount.get(accountId);
+    let fresh = null;
+    const opts = await listOpts(await MC.getOptions());
+    if (want) opts.listWant = { [accountId]: want };
+    try { fresh = await fetchList(opts, acc); } catch (e) { /* reported below */ }
+    if (!fresh || fresh.error) return { ok: false, error: (fresh && fresh.error) || "Could not reach Gmail." };
+    const stored = await withState(async (state) => {
+      const i = state ? state.accounts.findIndex((a) => a.id === accountId) : -1;
+      if (i < 0 || changeCount.get(accountId) !== seenChange) return false;
+      if (state.accounts[i].photo) fresh.photo = state.accounts[i].photo;
+      await dropGone([fresh]);
+      state.accounts[i] = fresh;
+      await noteOlder(fresh);
+      await saveState(state);
+      return true;
+    });
+    if (stored) return { ok: true, failed: fresh.failed || 0 };
+  }
+  return { ok: false, error: "Your mail changed meanwhile." };
+}
+
+/* Several emails read quickly make one fetch. */
+function refillSoon(acc) {
+  if (!acc || acc.service !== "gmail" || !(acc.unread > acc.messages.length)) return;
+  clearTimeout(refillTimers.get(acc.id));
+  refillTimers.set(acc.id, setTimeout(() => {
+    refillTimers.delete(acc.id);
+    refreshAccount(acc.id).catch(() => {});
+  }, REFILL_MS));
+}
+
+async function setListWant(accountId, n) {
+  const w = await sessionGet("listWant", {});
+  if (n) w[accountId] = n; else delete w[accountId];
+  await browser.storage.session.set({ listWant: w });
+}
+
+async function showMore(accountId) {
+  const { acc } = await findAccount(accountId);
+  if (!acc || acc.service !== "gmail" || acc.error) return { ok: false, error: "Account not available." };
+  const before = (await sessionGet("listWant", {}))[accountId];
+  const want = Math.min(MC.MORE_MAX, acc.messages.length + MC.MORE_STEP);
+  await setListWant(accountId, want);
+  const r = await refreshAccount(accountId, want);
+  if (!r.ok) { await setListWant(accountId, before); return r; }
+  return r.failed ? { ok: false, error: "Some emails did not load." } : r;
+}
+
+/* A newly opened popup starts with the usual number of emails again. */
+async function popupOpened() {
+  if (popupViews() > 1) return true;
+  await browser.storage.session.set({ listWant: {} });
+  const { perAccount } = await MC.getOptions();
+  await withState(async (state) => {
+    if (!state) return;
+    let cut = false;
+    for (const a of state.accounts) {
+      if (a.service !== "gmail" || !((a.messages || []).length > perAccount)) continue;
+      a.messages = a.messages.slice(0, perAccount);
+      a.more = true;
+      a.capped = false;
+      cut = true;
+    }
+    if (cut) await saveState(state);
+  });
+  return true;
+}
+
 async function checkAll() {
   if (checking) return checking;
   checking = (async () => {
-    const opts = await MC.getOptions();
+    const opts = await listOpts(await MC.getOptions());
     const accounts = [];
 
     if (opts.gmailEnabled) {
@@ -90,14 +225,16 @@ async function checkAll() {
     const stillThere = (acc) => acc.service !== "abv" || nowEmails.has(acc.email);
     for (let i = accounts.length - 1; i >= 0; i--) if (!stillThere(accounts[i])) accounts.splice(i, 1);
 
-    await hideSnoozed(accounts);
     const photos = await sessionGet("photos", {});
     for (const a of accounts) if (photos[a.email]) a.photo = photos[a.email];
-    const prev = await sessionGet("state", null);
-    const state = { checkedAt: Date.now(), accounts };
-    await browser.storage.session.set({ state });
-    await notifyNew(prev, state, opts);
-    await updateBadge(state, opts);
+    const state = await withState(async (prev) => {
+      await dropGone(accounts);
+      const next = { checkedAt: Date.now(), accounts };
+      await browser.storage.session.set({ state: next });
+      await notifyNew(prev, next, opts);
+      await updateBadge(next, opts);
+      return next;
+    });
     findPhotos();
     return state;
   })();
@@ -172,7 +309,31 @@ function notifText(opts, acc, m) {
   return { title: from, message: m.subject + (m.snippet ? "\n" + m.snippet : "") + "\n" + acc.email };
 }
 
+/* Older mail that moves up into the list is not new mail. An email counts as new
+   when it arrived after the newest one listed so far (with a little slack for
+   mail that Gmail delivers out of order). */
+const NEW_SLACK_MS = 2 * 60000;
+const timeOf = (m) => Date.parse(m.time) || 0;
+const newestOf = (acc) => Math.max(0, ...(acc.messages || []).map(timeOf));
+
+/* Remembers mail that is listed for the first time but is not new, so that neither
+   a notification nor the "new emails" number on the icon ever counts it. */
+async function noteOlder(acc) {
+  const top = (await sessionGet("seenTop", {}))[acc.id];
+  const seen = await sessionGet("seen", {});
+  if (!top || !Array.isArray(seen[acc.id])) return;
+  const known = new Set(seen[acc.id]);
+  const older = (acc.messages || []).filter((m) => !known.has(m.key) && timeOf(m) && timeOf(m) <= top).map((m) => m.key);
+  if (!older.length) return;
+  seen[acc.id] = [...known, ...older].slice(-2000);
+  const ack = await sessionGet("ack", { keys: [], abv: {} });
+  ack.keys = [...(ack.keys || []), ...older].slice(-5000);
+  await browser.storage.session.set({ seen, ack });
+}
+
 async function notifyNew(prev, state, opts) {
+  for (const acc of state.accounts) if (acc.service === "gmail" && !acc.error) await noteOlder(acc);
+  const seenTop = await sessionGet("seenTop", {});
   const seen = await sessionGet("seen", {});
   const startup = !prev;
   const before = new Map(((prev && prev.accounts) || []).map((a) => [a.id, a.unread || 0]));
@@ -184,7 +345,8 @@ async function notifyNew(prev, state, opts) {
     if (acc.service === "gmail") {
       const keys = (acc.messages || []).map((m) => m.key);
       const known = Array.isArray(seen[acc.id]) ? new Set(seen[acc.id]) : null;
-      const fresh = known ? (acc.messages || []).filter((m) => !known.has(m.key))
+      const since = (seenTop[acc.id] || 0) - NEW_SLACK_MS;
+      const fresh = known ? (acc.messages || []).filter((m) => !known.has(m.key) && !(timeOf(m) && timeOf(m) < since))
         : opts.notifyOnStartup && startup ? (acc.messages || []).slice() : [];
       fresh.slice(0, opts.notifyMax).forEach((m) => {
         toShow.push(Object.assign({ url: m.url, accountId: acc.id, msgId: m.id }, notifText(opts, acc, m)));
@@ -197,7 +359,8 @@ async function notifyNew(prev, state, opts) {
           message: acc.email
         });
       }
-      seen[acc.id] = [...new Set([...(known || []), ...keys])].slice(-300);
+      seen[acc.id] = [...new Set([...(known || []), ...keys])].slice(-2000);
+      seenTop[acc.id] = Math.max(seenTop[acc.id] || 0, newestOf(acc));
     } else if (acc.service === "abv") {
       const had = before.has(acc.id) ? before.get(acc.id) : startup && opts.notifyOnStartup ? 0 : null;
       if (had === null) continue;
@@ -212,7 +375,7 @@ async function notifyNew(prev, state, opts) {
       }
     }
   }
-  await browser.storage.session.set({ seen });
+  await browser.storage.session.set({ seen, seenTop });
   if (!toShow.length) return;
 
   const dnd = await dndNow(opts);
@@ -337,7 +500,7 @@ function webFail(reason) {
 async function doAction(accountId, ids, action, label) {
   if (!["read", "unread", "archive", "trash", "spam", "star", "unstar", "inbox", "untrash", "unspam"].includes(action)) return { ok: false, error: "Unknown action." };
   const opts = await MC.getOptions();
-  const { state, acc } = await findAccount(accountId);
+  const { acc } = await findAccount(accountId);
   if (!acc || acc.service !== "gmail" || acc.error) return { ok: false, error: "Account not available." };
   if (UNDO_ACTIONS.has(action) && acc.mode !== "api") return { ok: false, error: "Undo needs Google sign-in for this account." };
   const viewLabel = MC.cleanLabel(label || "");
@@ -358,19 +521,31 @@ async function doAction(accountId, ids, action, label) {
   }
 
   const set = new Set(list);
-  if (REMOVES.has(action)) {
-    const before = acc.messages.length;
-    acc.messages = acc.messages.filter((m) => !set.has(m.id));
-    acc.unread = Math.max(0, acc.unread - (before - acc.messages.length));
-  } else if (action === "star" || action === "unstar") {
-    acc.messages.forEach((m) => { if (set.has(m.id)) m.starred = action === "star"; });
+  if (REMOVES.has(action)) noteGone(acc, list);
+  else {
+    if (UNDO_ACTIONS.has(action) || action === "unread") for (const id of list) gone.delete(accountId + "|" + id);
+    noteChange(accountId);
   }
-  await saveState(state);
-  if (UNDO_ACTIONS.has(action) || action === "unread") checkAll();
+  /* The list may have been refilled while Gmail was answering, so change the latest one. */
+  await withState(async (now) => {
+    const cur = now && now.accounts.find((a) => a.id === accountId);
+    if (!cur || !Array.isArray(cur.messages)) return;
+    if (REMOVES.has(action)) {
+      const before = cur.messages.length;
+      cur.messages = cur.messages.filter((m) => !set.has(m.id));
+      cur.unread = Math.max(0, cur.unread - (before - cur.messages.length));
+      if (cur.messages.length < before) refillSoon(cur);
+    } else if (action === "star" || action === "unstar") {
+      cur.messages.forEach((m) => { if (set.has(m.id)) m.starred = action === "star"; });
+    }
+    await saveState(now);
+  });
+  if (UNDO_ACTIONS.has(action) || action === "unread") idle().then(checkAll);
   return { ok: true };
 }
 
 async function verifyGone(opts, acc, ids, label) {
+  opts = Object.assign({}, opts, { listWant: { [acc.id]: MC.MORE_MAX } });  /* look at the whole feed */
   for (const wait of [700, 2000]) {
     await new Promise((res) => setTimeout(res, wait));
     try {
@@ -502,11 +677,12 @@ async function rememberUnsub(accountId, mid) {
   await browser.storage.local.set({ unsubDone: list.slice(-UNSUB_MAX) });
 }
 
-function popupOpen() {
+function popupViews() {
   try {
-    return browser.extension.getViews().some((w) => w.location.pathname === "/popup.html");
-  } catch (e) { return false; }
+    return browser.extension.getViews().filter((w) => w.location.pathname === "/popup.html").length;
+  } catch (e) { return 0; }
 }
+const popupOpen = () => popupViews() > 0;
 
 async function unsubSend(acc, how, url, mail) {
   if (how === "post" && await postUnsubscribe(url)) return { ok: true, how };
@@ -578,7 +754,7 @@ async function sendMail(accountId, draft) {
 
 async function markAllRead(accountId) {
   const opts = await MC.getOptions();
-  const { state, acc } = await findAccount(accountId);
+  const { acc } = await findAccount(accountId);
   if (!acc || acc.service !== "gmail" || acc.error) return { ok: false, error: "Account not available." };
   try {
     if (acc.mode === "api") {
@@ -594,11 +770,17 @@ async function markAllRead(accountId) {
     if (e instanceof GApi.NeedsSignIn) return { ok: false, error: "Google sign-in needed." };
     return acc.mode === "api" ? { ok: false, error: "Gmail did not accept that." } : webFail("refused");
   }
-  if (acc.mode === "api") acc.unread = 0;
-  else acc.unread = Math.max(0, acc.unread - acc.messages.length);
-  acc.messages = [];
-  await saveState(state);
-  checkAll();
+  noteGone(acc, acc.messages.map((m) => m.id));
+  noteChange(accountId);
+  await withState(async (state) => {
+    const cur = state && state.accounts.find((a) => a.id === accountId);
+    if (!cur) return;
+    cur.unread = cur.mode === "api" ? 0 : Math.max(0, cur.unread - acc.messages.length);
+    cur.messages = [];
+    cur.more = false;
+    await saveState(state);
+  });
+  idle().then(checkAll);
   return { ok: true };
 }
 
@@ -738,7 +920,9 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     case "open": return openMail(str(msg.url, 2000), msg.background === true);
     case "action": return doAction(str(msg.accountId), msg.ids, str(msg.action, 20), str(msg.label, 100));
     case "addGoogleAccount": return openGoogleAddAccount();
-    case "view": return viewLabel(str(msg.accountId), str(msg.label, 100));
+    case "view": return viewLabel(str(msg.accountId), str(msg.label, 100), Number(msg.want));
+    case "more": return showMore(str(msg.accountId));
+    case "opened": return popupOpened();
     case "snooze": return snooze(str(msg.accountId), str(msg.id, 40), Number(msg.until));
     case "unsnooze": return unsnooze(str(msg.accountId), str(msg.id, 40));
     case "snoozed": return snoozedList();
@@ -778,7 +962,7 @@ async function ackSeen() {
     (a.messages || []).forEach((m) => keys.push(m.key));
     if (a.service === "abv") abv[a.id] = a.unread || 0;
   }
-  await browser.storage.session.set({ ack: { keys: keys.slice(-500), abv } });
+  await browser.storage.session.set({ ack: { keys: keys.slice(-5000), abv } });
   await updateBadge(state, await MC.getOptions());
   return true;
 }
@@ -793,7 +977,7 @@ async function apiAdd() {
   const opts = await MC.getOptions();
   try {
     const email = await GApi.addAccount(opts.apiClientId);
-    checkAll();
+    idle().then(checkAll);  /* a check already running does not know this account */
     return { ok: true, email };
   } catch (e) {
     return { ok: false, error: MC.cleanText(String(e && e.message || "Sign-in was cancelled."), 200) };
@@ -867,18 +1051,18 @@ async function abvRemove(email) {
 
 /* ---------- one label on demand (the popup's label switcher) ---------- */
 
-async function viewLabel(accountId, rawLabel) {
+async function viewLabel(accountId, rawLabel, want) {
   const label = MC.cleanLabel(rawLabel);
   if (!label) return { ok: false, error: "Unknown label." };
-  const opts = await MC.getOptions();
+  const opts = await listOpts(await MC.getOptions());
   const { acc } = await findAccount(accountId);
   if (!acc || acc.service !== "gmail" || acc.error) return { ok: false, error: "Account not available." };
+  opts.listWant = Number.isFinite(want) ? { [accountId]: want } : {};
   try {
-    const r = acc.mode === "api" ? await GApi.check(opts, acc.email, [label])
-      : await Gmail.checkSlot(acc.index, opts, null, [label]);
-    if (!r || r.email !== acc.email) return { ok: false, error: "Could not load that label." };
+    const r = await fetchList(opts, acc, [label]);
+    if (!r) return { ok: false, error: "Could not load that label." };
     if (r.error) return { ok: false, error: r.error };
-    await hideSnoozed([r]);
+    await dropGone([r]);
     return { ok: true, account: r };
   } catch (e) {
     return { ok: false, error: "Could not load that label." };
@@ -923,7 +1107,7 @@ async function scheduleSnooze() {
 async function snooze(accountId, id, until) {
   if (!/^[0-9a-f]{8,24}$/.test(id)) return { ok: false, error: "Unknown email." };
   if (!Number.isFinite(until) || until < Date.now() + 60000 || until > Date.now() + 366 * 86400000) return { ok: false, error: "Pick a time in the future." };
-  const { state, acc } = await findAccount(accountId);
+  const { acc } = await findAccount(accountId);
   if (!acc || acc.service !== "gmail") return { ok: false, error: "Account not available." };
   const list = (await getSnoozed()).filter((s) => !(s.accountId === accountId && s.id === id));
   list.push({ accountId, id, until: Math.round(until) });
@@ -935,8 +1119,12 @@ async function snooze(accountId, id, until) {
     info[accountId + "|" + id] = { from: m.from, subject: m.subject, snippet: m.snippet, time: m.time, url: m.url };
     await browser.storage.session.set({ snoozeInfo: info });
   }
-  await hideSnoozed(state.accounts);
-  await saveState(state);
+  await withState(async (state) => {
+    if (!state) return;
+    await hideSnoozed(state.accounts);
+    await saveState(state);
+    refillSoon(state.accounts.find((a) => a.id === accountId));
+  });
   await scheduleSnooze();
   return { ok: true };
 }
@@ -946,6 +1134,8 @@ async function unsnooze(accountId, id) {
   const rest = list.filter((s) => !(s.accountId === accountId && s.id === id));
   await browser.storage.local.set({ snoozed: rest });
   await scheduleSnooze();
+  noteChange(accountId);
+  await idle();
   await checkAll();
   return { ok: true };
 }
@@ -997,10 +1187,11 @@ async function findPhotos() {
     }
     if (!changed) return;
     await browser.storage.session.set({ photos });
-    const state = await getState();
-    if (!state) return;
-    for (const a of state.accounts) if (photos[a.email]) a.photo = photos[a.email];
-    await browser.storage.session.set({ state });
+    await withState(async (state) => {
+      if (!state) return;
+      for (const a of state.accounts) if (photos[a.email]) a.photo = photos[a.email];
+      await browser.storage.session.set({ state });
+    });
   } finally {
     findingPhotos = false;
   }

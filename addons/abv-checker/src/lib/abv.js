@@ -446,29 +446,97 @@ Abv.folders = async function (accessToken) {
    start-up call ABV's app makes, asking it for messages only (in both ways
    ABV's apps are seen to send it). Returns { messages } (maybe empty), or
    { messages: null, problem } when no call gave a list we can read. */
-Abv.LIST_TRIES = (fid, limit) => [
-  ["list", { fid, limit: String(limit), offset: "0", filter: "" }],
+Abv.LIST_TRIES = (fid, limit, offset) => [
+  ["list", { fid, limit: String(limit), offset: String(offset || 0), filter: "" }],
   ["bootstrap", { fid, messages: "1", messages_filter: "", folders: "0", settings: "0", contacts: "0", quotas: "0", foreign_profiles: "0", autoreply: "0", pushnotifications: "0" }],
   ["bootstrap", { fid, messages: "true", messages_filter: "", folders: "false", settings: "false", contacts: "false", quotas: "false", foreign_profiles: "false" }]
 ];
 
-Abv.listMessages = async function (accessToken, fid, limit) {
+Abv.listMessages = async function (accessToken, fid, limit, offset) {
   let empty = null;
   let problem = "";
-  for (const [key, params] of Abv.LIST_TRIES(fid, limit)) {
+  /* Only the list call can start further down. */
+  for (const [key, params] of Abv.LIST_TRIES(fid, limit, offset).slice(0, offset ? 1 : undefined)) {
     const r = await Abv.call(key, accessToken, params);
     if (r.expired) return { expired: true };
     if (!Abv.ok(r)) { problem = problem || "refused"; continue; }
     const arr = Abv.findMessageArray(r.json);
     if (arr.length) {
       const messages = arr.slice(0, 200).map((m) => Abv.normalizeMessage(m, fid)).filter(Boolean);
-      if (messages.length) return { messages };
+      if (messages.length) return { messages, rows: arr.length };
     }
     if (Abv.hasEmptyList(r.json)) { empty = empty || []; continue; }
     problem = "unknown-shape";
   }
   if (empty) return { messages: empty };
   return { messages: null, problem: problem || "unknown-shape" };
+};
+
+/* The newest unread emails of a folder. ABV lists read and unread mail together,
+   so this reads page after page until it has `want` unread ones, has found all
+   that ABV counts, or has read o.pages pages. It is not known for sure that ABV
+   honours "offset": when a page brings nothing new, the list counts as ended.
+   o: { count, want, pages, readIds, hidden } (hidden = snoozed ids)
+   -> { messages, left, more, guessed, hiddenCount, readSeen, failed } or
+      { messages: null } or { expired: true } */
+Abv.PAGE = 50;
+Abv.PAGES = 4;       /* read at most, unless "Show more" asks for older mail */
+Abv.PAGES_MAX = 20;
+
+Abv.unreadList = async function (accessToken, fid, o) {
+  const rows = new Map();
+  const readIds = new Set(o.readIds || []);
+  const hidden = new Set(o.hidden || []);
+  const maxPages = Math.min(Abv.PAGES_MAX, o.pages || Abv.PAGES);
+  let offset = 0;
+  let ended = false;
+  let failed = false;
+  let u = { messages: [], guessed: false };
+  let page = 0;
+  while (page < maxPages) {
+    let l;
+    try {
+      l = await Abv.listMessages(accessToken, fid, Abv.PAGE, offset);
+    } catch (e) {
+      if (!page) throw e;
+      failed = true;
+      break;
+    }
+    if (l.expired) return { expired: true };
+    if (!Array.isArray(l.messages)) {
+      if (!page) return { messages: null };
+      ended = true;
+      break;
+    }
+    page++;
+    const had = rows.size;
+    for (const m of l.messages) if (!rows.has(m.id)) rows.set(m.id, m);
+    if (rows.size === had) { ended = true; break; }
+    offset += l.rows || l.messages.length;
+    /* copies: unreadOnly writes on the rows, and must judge each longer list afresh */
+    u = Abv.unreadOnly([...rows.values()].filter((m) => !readIds.has(m.id)).map((m) => Object.assign({}, m)), o.count, Infinity);
+    if (u.guessed) {
+      /* Too few rows to tell which status means unread. A longer list settles it,
+         as soon as it holds more read emails than ABV counts unread. */
+      if ([...rows.values()].every((m) => m.status === 0 || m.status === 1)) continue;
+      break;
+    }
+    if (u.messages.length >= o.count) { ended = true; break; }
+    if (u.messages.filter((m) => !hidden.has(m.id)).length > o.want) break;
+  }
+  const visible = u.messages.filter((m) => !hidden.has(m.id));
+  const messages = visible.slice(0, o.want);
+  const unlisted = Math.max(0, (o.count || 0) - u.messages.length);
+  const full = o.want >= MC.MORE_MAX || (page >= Abv.PAGES_MAX && visible.length <= o.want);
+  return {
+    messages,
+    left: visible.length - messages.length + unlisted,
+    more: !u.guessed && !full && (visible.length > messages.length || (!ended && unlisted > 0)),
+    guessed: u.guessed,
+    hiddenCount: u.messages.length - visible.length,
+    readSeen: [...rows.keys()].filter((id) => readIds.has(id)),
+    failed
+  };
 };
 
 /* One email, to read inside the popup. markRead=true also marks it as read
@@ -580,18 +648,21 @@ Abv.check = async function (account, session, opts) {
        counts, and says so in the popup instead of looking empty. */
     const inboxUnread = inbox ? inbox.unread : base.unread;
     try {
-      const l = await Abv.listMessages(access.accessToken, base.inboxFid, 50);
+      const l = await Abv.unreadList(access.accessToken, base.inboxFid, {
+        count: inboxUnread, want: opts.want || opts.perAccount, pages: opts.pages, readIds: opts.readIds, hidden: opts.hidden
+      });
       if (l.expired) { access = null; continue; }
       if (Array.isArray(l.messages)) {
         base.can.list = true;
         /* Emails opened in the popup are read on ABV even before its list
            says so; never show them again as unread. */
-        const readIds = new Set(Array.isArray(opts.readIds) ? opts.readIds : []);
-        base.readIdsSeen = l.messages.filter((m) => readIds.has(m.id)).map((m) => m.id);
-        const u = Abv.unreadOnly(l.messages.filter((m) => !readIds.has(m.id)), inboxUnread, opts.perAccount);
-        base.messages = u.messages;
-        base.unreadGuessed = u.guessed;
-        if (!base.messages.length && inboxUnread > 0) base.listError = Abv.LIST_ERROR;
+        base.readIdsSeen = l.readSeen;
+        base.messages = l.messages;
+        base.unreadGuessed = l.guessed;
+        base.left = l.left;    /* unread in the Inbox, not listed */
+        base.more = l.more;    /* "Show more" can list some of them */
+        base.unread = Math.max(base.messages.length, base.unread - l.hiddenCount);
+        if (!base.messages.length && !l.more && inboxUnread - l.hiddenCount > 0) base.listError = Abv.LIST_ERROR;
       } else {
         base.listError = Abv.LIST_ERROR;
       }

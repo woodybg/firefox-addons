@@ -126,17 +126,22 @@ Gmail.checkSlot = async function (index, opts, knownEmail, labelsOverride) {
     }
     unread += Math.max(0, feed.full - dup);
   }
-  const messages = [...byId.values()]
-    .sort((a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0))
-    .slice(0, opts.perAccount);
+  const id = "gmail:" + email;
+  const want = MC.listWant(opts, id);
+  const all = [...byId.values()].filter((m) => !MC.isHidden(opts, id, m.id) && !MC.isGone(opts, id, m))
+    .sort((a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0));
+  unread = Math.max(all.length, unread - (byId.size - all.length));
+  const messages = all.slice(0, want);
   return {
     service: "gmail",
     mode: "web",
-    id: "gmail:" + email,
+    id,
     email,
     index,
     labels,
     unread,
+    /* The feed stops at 20 emails per label and has no next page: past those, only Gmail can show the rest. */
+    more: all.length > messages.length,
     messages,
     inboxUrl: Gmail.inboxUrl(index),
     error: ""

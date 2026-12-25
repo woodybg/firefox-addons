@@ -3,7 +3,11 @@
 
 const MC = {};
 
-MC.VERSION = "1.1.14";
+MC.VERSION = "1.1.15";
+
+/* "Show more" in the popup: emails added per press, and the most listed per account. */
+MC.MORE_STEP = 25;
+MC.MORE_MAX = 1000;
 
 MC.DEFAULT_OPTIONS = Object.freeze({
   /* checking */

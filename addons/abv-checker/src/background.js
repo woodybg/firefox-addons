@@ -33,13 +33,78 @@ async function dndNow(opts) {
   return MC.dndActive(opts, await getDndUntil());
 }
 
+/* ---------- how much is listed ----------
+   Each account lists its newest few unread emails. "Show more" makes the list
+   longer for as long as the popup stays open. listWant: account id -> { want, pages } */
+
+function popupViews() {
+  try {
+    return browser.extension.getViews().filter((w) => w.location.pathname === "/popup.html").length;
+  } catch (e) { return 0; }
+}
+
+async function hiddenIds(accountId) {
+  const now = Date.now();
+  return (await getSnoozed()).filter((s) => s.accountId === accountId && s.until > now).map((s) => s.id);
+}
+
+async function showMore(accountId) {
+  const { acc, stored } = await findAccount(accountId);
+  if (!acc || acc.error || !Array.isArray(acc.messages)) return { ok: false, error: "Account not available." };
+  await idle();
+  const inbox = (acc.folders || []).find((f) => f.id === acc.inboxFid);
+  const want = Math.min(MC.MORE_MAX, acc.messages.length + MC.MORE_STEP);
+  const readIds = async () => (await sessionGet("abvReadIds", {}))[acc.email] || [];
+  const ask = { count: inbox ? inbox.unread : 0, want, pages: Abv.PAGES_MAX, readIds: await readIds(), hidden: await hiddenIds(accountId) };
+  let res;
+  try {
+    res = await withAccess(stored, (token) => Abv.unreadList(token, acc.inboxFid, ask));
+  } catch (e) {
+    res = null;
+  }
+  if (!res || res.error || !Array.isArray(res.messages)) return { ok: false, error: (res && res.error) || "Could not reach ABV." };
+  const state = await getState();
+  const cur = state && state.accounts.find((a) => a.id === accountId);
+  if (!cur || cur.error) return { ok: false, error: "Account not available." };
+  if (res.failed && res.messages.length <= cur.messages.length) return { ok: false, error: "Could not reach ABV." };
+  const read = new Set(await readIds());
+  cur.messages = res.messages.filter((m) => !read.has(m.id));
+  cur.left = res.left;
+  cur.more = res.more;
+  await noteOlder(cur);
+  await saveState(state);
+  const w = await sessionGet("listWant", {});
+  w[accountId] = { want, pages: Abv.PAGES_MAX };
+  await browser.storage.session.set({ listWant: w });
+  return res.failed ? { ok: false, error: "Some emails did not load." } : { ok: true };
+}
+
+/* A newly opened popup starts with the usual number of emails again. */
+async function popupOpened() {
+  if (popupViews() > 1) return true;
+  await browser.storage.session.set({ listWant: {} });
+  const { perAccount } = await MC.getOptions();
+  const state = await getState();
+  let cut = false;
+  for (const a of (state && state.accounts) || []) {
+    const extra = (a.messages || []).length - perAccount;
+    if (!(extra > 0)) continue;
+    a.messages = a.messages.slice(0, perAccount);
+    a.left = (a.left || 0) + extra;
+    a.more = true;
+    cut = true;
+  }
+  if (cut) await saveState(state);
+  return true;
+}
+
 /* ---------- checking ---------- */
 
 async function checkAccount(opts, acc, ctx) {
   if (acc.service === "abv") {
     let r;
     try {
-      r = await Abv.check(acc.stored, ctx.sessions[acc.email], Object.assign({}, opts, { readIds: (ctx.readIds || {})[acc.email] || [] }));
+      r = await Abv.check(acc.stored, ctx.sessions[acc.email], Object.assign({}, opts, { readIds: (ctx.readIds || {})[acc.email] || [], hidden: await hiddenIds("abv:" + acc.email) }, (ctx.listWant || {})["abv:" + acc.email]));
     } catch (e) {
       r = { service: "abv", id: "abv:" + acc.email, email: acc.email, unread: 0, messages: [], folders: [], can: {}, inboxUrl: Abv.INBOX_URL, error: "Could not reach ABV." };
     }
@@ -68,7 +133,7 @@ async function checkAll() {
 
     const abvList = await getAbvAccounts();
     const readBefore = await sessionGet("abvReadIds", {});
-    const ctx = { sessions: await sessionGet("abvSessions", {}), tokensChanged: false, readIds: Object.assign({}, readBefore) };
+    const ctx = { sessions: await sessionGet("abvSessions", {}), tokensChanged: false, readIds: Object.assign({}, readBefore), listWant: popupViews() ? await sessionGet("listWant", {}) : {} };
     for (const stored of abvList) {
       accounts.push(await checkAccount(opts, { service: "abv", email: stored.email, stored }, ctx));
     }
@@ -83,7 +148,11 @@ async function checkAll() {
     const readNow = await sessionGet("abvReadIds", {});
     for (const [email, ids] of Object.entries(readNow)) {
       const added = (ids || []).filter((id) => !(readBefore[email] || []).includes(id));
-      if (added.length) ctx.readIds[email] = [...new Set([...(ctx.readIds[email] || []), ...added])];
+      if (!added.length) continue;
+      ctx.readIds[email] = [...new Set([...(ctx.readIds[email] || []), ...added])];
+      /* ...and don't list them again: they were still unread when this check asked. */
+      const a = accounts.find((x) => x.email === email && Array.isArray(x.messages));
+      if (a) for (const id of added) dropMessage(a, id);
     }
     for (const email of Object.keys(ctx.readIds)) if (!nowEmails.has(email)) delete ctx.readIds[email];
     await browser.storage.session.set({ abvReadIds: ctx.readIds });
@@ -169,7 +238,30 @@ function notifText(opts, acc, m) {
   return { title: from, message: m.subject + (m.snippet ? "\n" + m.snippet : "") + "\n" + acc.email };
 }
 
+/* Older mail that moves up into the list is not new mail. An email counts as new
+   when it arrived after the newest one listed so far (with a little slack for
+   mail that arrives out of order). */
+const NEW_SLACK_MS = 2 * 60000;
+const newestOf = (acc) => Math.max(0, ...(acc.messages || []).map((m) => Number(m.time) || 0));
+
+/* Remembers mail that is listed for the first time but is not new, so that neither
+   a notification nor the "new emails" number on the icon ever counts it. */
+async function noteOlder(acc) {
+  const top = (await sessionGet("seenTop", {}))[acc.id];
+  const seen = await sessionGet("seen", {});
+  if (!top || !Array.isArray(seen[acc.id])) return;
+  const known = new Set(seen[acc.id]);
+  const older = (acc.messages || []).filter((m) => !known.has(m.key) && m.time && m.time <= top).map((m) => m.key);
+  if (!older.length) return;
+  seen[acc.id] = [...known, ...older].slice(-2000);
+  const ack = await sessionGet("ack", { keys: [], counts: {} });
+  ack.keys = [...(ack.keys || []), ...older].slice(-5000);
+  await browser.storage.session.set({ seen, ack });
+}
+
 async function notifyNew(prev, state, opts) {
+  for (const acc of state.accounts) if (acc.can && acc.can.list && !acc.error) await noteOlder(acc);
+  const seenTop = await sessionGet("seenTop", {});
   const seen = await sessionGet("seen", {});
   const startup = !prev;
   const before = new Map(((prev && prev.accounts) || []).map((a) => [a.id, a.unread || 0]));
@@ -181,7 +273,8 @@ async function notifyNew(prev, state, opts) {
     if (acc.can && acc.can.list) {
       const keys = (acc.messages || []).map((m) => m.key);
       const known = Array.isArray(seen[acc.id]) ? new Set(seen[acc.id]) : null;
-      const fresh = known ? (acc.messages || []).filter((m) => !known.has(m.key))
+      const since = (seenTop[acc.id] || 0) - NEW_SLACK_MS;
+      const fresh = known ? (acc.messages || []).filter((m) => !known.has(m.key) && !(m.time && m.time < since))
         : opts.notifyOnStartup && startup ? (acc.messages || []).slice() : [];
       fresh.slice(0, opts.notifyMax).forEach((m) => {
         toShow.push(Object.assign({ email: acc.email }, notifText(opts, acc, m)));
@@ -190,7 +283,8 @@ async function notifyNew(prev, state, opts) {
       if (fresh.length > opts.notifyMax) {
         toShow.push({ email: acc.email, title: `${fresh.length - opts.notifyMax} more new emails`, message: acc.email });
       }
-      seen[acc.id] = [...new Set([...(known || []), ...keys])].slice(-300);
+      seen[acc.id] = [...new Set([...(known || []), ...keys])].slice(-2000);
+      seenTop[acc.id] = Math.max(seenTop[acc.id] || 0, newestOf(acc));
     } else {
       const had = before.has(acc.id) ? before.get(acc.id) : startup && opts.notifyOnStartup ? 0 : null;
       if (had === null) continue;
@@ -205,7 +299,7 @@ async function notifyNew(prev, state, opts) {
       }
     }
   }
-  await browser.storage.session.set({ seen });
+  await browser.storage.session.set({ seen, seenTop });
   if (!toShow.length) return;
 
   const dnd = await dndNow(opts);
@@ -806,7 +900,9 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     case "read": return readMessage(str(msg.accountId, 300), Abv.cleanId(msg.fid), Abv.cleanId(msg.id), msg.markRead === true);
     case "unsubscribe": return openUnsubscribe(str(msg.url, 2000));
     case "markRead": return markRead(str(msg.accountId, 300), Abv.cleanId(msg.fid), Abv.cleanId(msg.id));
-    case "folder": return folderView(str(msg.accountId, 300), Abv.cleanId(msg.fid));
+    case "folder": return folderView(str(msg.accountId, 300), Abv.cleanId(msg.fid), Number(msg.want));
+    case "more": return showMore(str(msg.accountId, 300));
+    case "opened": return popupOpened();
     case "snooze": return snooze(str(msg.accountId, 300), Abv.cleanId(msg.fid), Abv.cleanId(msg.id), Number(msg.until), msg.info);
     case "unsnooze": return unsnooze(str(msg.accountId, 300), Abv.cleanId(msg.id));
     case "snoozed": return snoozedList();
@@ -824,7 +920,7 @@ async function ackSeen() {
     (a.messages || []).forEach((m) => keys.push(m.key));
     counts[a.id] = a.unread || 0;
   }
-  await browser.storage.session.set({ ack: { keys: keys.slice(-500), counts } });
+  await browser.storage.session.set({ ack: { keys: keys.slice(-5000), counts } });
   await updateBadge(state, await MC.getOptions());
   return true;
 }
@@ -979,9 +1075,15 @@ async function withAccess(stored, fn) {
 
 /* Takes one email out of the stored list right away (read or snoozed), so
    the popup and the count change without waiting for the next check. */
-async function dropFromState(state, accountId, id, fid) {
+async function dropFromState(accountId, id, fid) {
+  const state = await getState();  /* the latest: a check may have finished meanwhile */
   const acc = state && state.accounts.find((a) => a.id === accountId);
   if (!acc || !Array.isArray(acc.messages)) return;
+  dropMessage(acc, id, fid);
+  await saveState(state);
+}
+
+function dropMessage(acc, id, fid) {
   const before = acc.messages.length;
   acc.messages = acc.messages.filter((m) => m.id !== id);
   const gone = before - acc.messages.length;
@@ -991,7 +1093,6 @@ async function dropFromState(state, accountId, id, fid) {
     if (f) f.unread = Math.max(0, f.unread - gone);
     acc.folders = acc.folders.filter((x) => x.unread > 0);
   }
-  await saveState(state);
 }
 
 /* Opening an email in the popup makes it read on ABV (ABV's service does
@@ -1005,7 +1106,7 @@ async function rememberRead(state, accountId, id, fid) {
     r[acc.email] = [...new Set([...(r[acc.email] || []), id])].slice(-500);
     await browser.storage.session.set({ abvReadIds: r });
   }
-  await dropFromState(state, accountId, id, fid);
+  await dropFromState(accountId, id, fid);
 }
 
 async function readMessage(accountId, fid, id, mark) {
@@ -1022,7 +1123,7 @@ async function readMessage(accountId, fid, id, mark) {
   const wasUnread = (acc.messages || []).some((m) => m.id === id);
   if (wasUnread || mark) {
     await rememberRead(state, accountId, id, fid);
-    checkAll();
+    idle().then(checkAll);
   }
   return { ok: true, message: res.message, markedRead: wasUnread || mark };
 }
@@ -1041,6 +1142,7 @@ async function markRead(accountId, fid, id) {
     res = { error: "Could not reach ABV." };
   }
   if (!res || res.error) return { ok: false, error: (res && res.error) || "That did not work." };
+  await idle();
   const fresh = await checkAll();
   const again = fresh.accounts.find((a) => a.id === accountId);
   /* When ABV's list does not say which emails are unread, it cannot be checked. */
@@ -1057,25 +1159,37 @@ async function markRead(accountId, fid, id) {
 }
 
 /* Unread email of one other folder, for the folder switcher in the popup. */
-async function folderView(accountId, fid) {
+async function folderView(accountId, fid, want) {
   if (!fid) return { ok: false, error: "Unknown folder." };
   const { acc, stored } = await findAccount(accountId);
   if (!acc) return { ok: false, error: "Account not available." };
   const opts = await MC.getOptions();
+  const folder = (acc.folders || []).find((f) => f.id === fid);
+  const usual = Math.max(opts.perAccount, 20);
+  const longer = Number.isFinite(want) && want > usual;
+  const ask = {
+    count: folder ? folder.unread : 0,
+    want: longer ? Math.min(MC.MORE_MAX, want) : usual,
+    pages: longer ? Abv.PAGES_MAX : Abv.PAGES,
+    readIds: (await sessionGet("abvReadIds", {}))[acc.email],
+    hidden: await hiddenIds(accountId)
+  };
   let res;
   try {
-    res = await withAccess(stored, (token) => Abv.listMessages(token, fid, 50));
+    res = await withAccess(stored, (token) => Abv.unreadList(token, fid, ask));
   } catch (e) {
     res = { error: "Could not reach ABV." };
   }
   if (!res || res.error || !Array.isArray(res.messages)) return { ok: false, error: (res && res.error) || "ABV did not list this folder." };
-  const folder = (acc.folders || []).find((f) => f.id === fid);
-  const u = Abv.unreadOnly(res.messages, folder ? folder.unread : 0, Math.max(opts.perAccount, 20));
+  const u = res;
   const view = Object.assign({}, acc, {
     messages: u.messages,
-    unread: folder ? folder.unread : u.messages.length,
+    unread: folder ? Math.max(u.messages.length, folder.unread - u.hiddenCount) : u.messages.length,
     unreadGuessed: u.guessed,
-    listError: !u.messages.length && folder && folder.unread > 0 ? Abv.LIST_ERROR : "",
+    left: u.left,
+    more: u.more,
+    failed: u.failed,
+    listError: !u.messages.length && !u.more && folder && folder.unread > u.hiddenCount ? Abv.LIST_ERROR : "",
     fid
   });
   await hideSnoozed([view]);
@@ -1136,6 +1250,7 @@ async function snooze(accountId, fid, id, until, given) {
   await hideSnoozed(state.accounts);
   await saveState(state);
   await scheduleSnooze();
+  if (acc.more) idle().then(checkAll);  /* the next email takes its place */
   return { ok: true };
 }
 

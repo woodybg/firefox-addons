@@ -38,7 +38,17 @@
   window.__sendMessageOverride = async (msg) => {
     window.__sent.push(msg);
     switch (msg.type) {
-      case "getState": case "check": return JSON.parse(JSON.stringify(state));
+      case "opened": return true;
+      case "more": {
+        if (window.__moreFails) return { ok: false, error: "Could not reach ABV." };
+        const a = accOf(msg.accountId);
+        for (let i = 0; i < 2; i++) a.messages.push({ id: "60" + i, key: "abv:10:60" + i, fid: "10", from: "Иван", fromEmail: "i@abv.bg", subject: "По-старо писмо " + i, snippet: "", time: ago(9000 + i), unread: true });
+        a.left = 0; a.more = false;
+        return { ok: true };
+      }
+      case "getState": case "check":
+        if (window.__moreInit && state.accounts[0].more === undefined) Object.assign(state.accounts[0], { more: true, left: 2 });
+        return JSON.parse(JSON.stringify(state));
       case "dndState": return { active: false, until: 0 };
       case "ack": return true;
       case "openAccount": window.__opened = msg; window.__openCount = (window.__openCount || 0) + 1;
