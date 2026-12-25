@@ -8,6 +8,17 @@ const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome"
 const results = [];
 const check = (c, n) => { results.push([!!c, n]); };
 const external = [];
+/* contrast of a text element against the first solid background behind it */
+const contrastOf = (loc) => loc.evaluate((n) => {
+  const rgb = (c) => c.match(/[\d.]+/g).map(Number);
+  const lum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  let p = n, bg;
+  do { bg = rgb(getComputedStyle(p).backgroundColor); p = p.parentElement; } while (p && bg[3] === 0);
+  if (bg[3] === 0) bg = [255, 255, 255];
+  const a = lum(rgb(getComputedStyle(n).color).slice(0, 3)), b = lum(bg.slice(0, 3));
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+});
+const isBlueLink = (loc) => loc.evaluate((n) => { const s = getComputedStyle(n); const t = document.createElement("i"); t.style.color = "var(--accent)"; document.body.append(t); const a = getComputedStyle(t).color; t.remove(); return s.color === a && s.fontWeight === "600" && s.backgroundColor === "rgba(0, 0, 0, 0)"; });
 async function popupPage(opts, viewport) {
   const page = await browser.newPage({ viewport: viewport || { width: 720, height: 560 }, colorScheme: (opts && opts.dark) ? "dark" : "light" });
   page.on("pageerror", (e) => console.log("pageerror:", e.message));
@@ -503,6 +514,29 @@ check(settingsErrors.length === 0, "no script errors on the settings page: " + s
   h = await home(`<button type="button" style="display:none">НАПРЕД</button>`, { wait: 3600 });
   check(h.clicks === 0, "hidden button never pressed");
   await homeCtx.close();
+}
+// Unsubscribe in an opened email
+for (const dark of [false, true]) {
+  const up = await popupPage({ dark });
+  check(await up.locator("#pane-list .unsub-link").count() === 0, "ABV list offers no Unsubscribe: ABV does not say");
+  await up.locator(".row", { hasText: "Извлечението" }).click({ position: { x: 120, y: 40 } });
+  await up.waitForSelector(".read-from .unsub-link");
+  await up.waitForTimeout(300);
+  await up.screenshot({ path: out + "/unsub-" + (dark ? "dark" : "light") + ".png" });
+  check(await isBlueLink(up.locator(".unsub-link")) && await contrastOf(up.locator(".unsub-link")) >= 4.5, "Unsubscribe is a readable blue link (" + (dark ? "dark" : "light") + ")");
+  await up.focus(".read-from .unsub-link");
+  await up.keyboard.press("Enter");
+  await up.waitForTimeout(200);
+  const m = await up.evaluate(() => window.__sent.filter((x) => x.type === "unsubscribe"));
+  check(m.length === 1 && m[0].url === "https://bank.example/leave?c=1" && (await up.textContent("#toast-text")) === "Opened the sender's page in a new tab. Finish there.", "opened email: Unsubscribe opens the sender's page and says to finish there");
+  await up.dblclick(".read-from .unsub-link");
+  check(await up.evaluate(() => String(getSelection())) === "", "a double press highlights no text");
+  check(await up.evaluate(() => getComputedStyle(document.querySelector(".read-addr")).userSelect) !== "none", "sender address stays selectable");
+  await up.keyboard.press("k");
+  await up.waitForSelector(".read-subject:has-text('Среща')");
+  await up.waitForSelector("iframe.mail-frame");
+  check(await up.locator(".unsub-link").count() === 0, "no link in an email without one");
+  await up.close();
 }
 await browser.close();
 let fail = 0;

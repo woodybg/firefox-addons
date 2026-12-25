@@ -59,11 +59,12 @@
         if (msg.markRead) drop(acc, m.id);
         return { ok: true, message: Object.assign({}, m, {
           to: "Мария Петрова", cc: "",
-          html: m.id === "501" ? "<div style='font-family:Arial;font-size:14px;color:#222'><p>Здравей, Мария!</p><p>Още ли сме за похода в <b>събота</b>? Прогнозата е добра и мога да взема колата. Тръгваме в 8:00 от площада.</p><p>Поздрави,<br>Георги</p><img src='https://tracker.example/p.gif'><script>alert(1)</script></div>" : "",
-          text: m.id === "501" ? "" : m.snippet + "\n\nПоздрави",
+          html: m.id === "501" ? "<div style='font-family:Arial;font-size:14px;color:#222'><p>Здравей, Мария!</p><p>Още ли сме за похода в <b>събота</b>? Прогнозата е добра и мога да взема колата. Тръгваме в 8:00 от площада.</p><p>Поздрави,<br>Георги</p><img src='https://tracker.example/p.gif'><script>alert(1)</script></div>" : m.id === "502" ? "<p>Извлечението за ноември е налично.</p><p><a href='https://bank.example/leave?c=1'>Отпишете се</a></p>" : "",
+          text: m.id === "501" || m.id === "502" ? "" : m.snippet + "\n\nПоздрави",
           attachments: m.id === "501" ? [{ name: "маршрут.pdf", size: 184320 }] : []
         }) };
       }
+      case "unsubscribe": return { ok: true };
       case "markRead": { const acc = accOf(msg.accountId); if (acc) drop(acc, msg.id); return { ok: true }; }
       case "folder": return { ok: true, account: Object.assign({}, accOf(msg.accountId), { fid: msg.fid, unread: 1, messages: [
         { id: "701", key: "abv:30:701", fid: "30", from: "Книжарница Хеликон", fromEmail: "news@shop.example", subject: "Нови книги тази седмица", snippet: "Десет нови заглавия и отстъпка за членове на клуба.", time: ago(300), unread: true }

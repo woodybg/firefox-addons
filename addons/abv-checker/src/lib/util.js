@@ -3,7 +3,7 @@
 
 const MC = {};
 
-MC.VERSION = "1.1.13";
+MC.VERSION = "1.1.14";
 
 MC.DEFAULT_OPTIONS = Object.freeze({
   /* checking */
@@ -276,3 +276,41 @@ MC.dndActive = function (opts, until, now) {
   return false;
 };
 
+/* ---------- unsubscribe ---------- */
+
+/* A web page we may open in a tab for the user: https only, no user name or
+   password, no port, no local or numeric host, at most 2,000 characters. */
+MC.safeWebUrl = function (value) {
+  if (typeof value !== "string" || value.length > 2000) return "";
+  try {
+    const u = new URL(value.trim());
+    if (u.protocol !== "https:") return "";
+    if (u.username || u.password || u.port) return "";
+    const h = u.hostname.toLowerCase();
+    if (!h.includes(".") || h.endsWith(".") || h === "localhost" || /\.(localhost|local|internal|lan|home\.arpa)$/.test(h)) return "";
+    if (/^[\d.]+$/.test(h) || h.startsWith("[")) return "";
+    return u.href;
+  } catch (e) { return ""; }
+};
+
+/* Words people see on an unsubscribe link, in English and Bulgarian. */
+MC.UNSUB_TEXT = /unsubscribe|opt[\s-]?out|отпиш|отписв|откажете абонамента|прекратете абонамента/i;
+MC.UNSUB_HREF = /unsubscribe|unsub\b|opt[-_]?out/i;
+
+/* ABV gives add-ons no List-Unsubscribe header, so look in the email: the last https link
+   whose own text says "unsubscribe" (or, failing that, whose address does).
+   doc is an inert parsed Document (DOMParser): nothing in it runs. */
+MC.findUnsubscribeLink = function (doc) {
+  if (!doc || typeof doc.querySelectorAll !== "function") return "";
+  let byText = "";
+  let byHref = "";
+  const links = Array.from(doc.querySelectorAll("a[href]")).slice(0, 3000);
+  for (const a of links) {
+    const url = MC.safeWebUrl(a.getAttribute("href") || "");
+    if (!url) continue;
+    const text = MC.cleanText(a.textContent || a.getAttribute("title") || "", 200);
+    if (text.length <= 80 && MC.UNSUB_TEXT.test(text)) byText = url;
+    else if (MC.UNSUB_HREF.test(new URL(url).pathname + new URL(url).search)) byHref = url;
+  }
+  return byText || byHref;
+};

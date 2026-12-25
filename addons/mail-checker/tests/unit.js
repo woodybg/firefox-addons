@@ -265,7 +265,7 @@ async function t_background_api() {
     if (p === "profile") return { body: { emailAddress: "Me@Company.com" } };
     if (p === "labels/INBOX") return { body: { threadsUnread: 42 } };
     if (p === "threads" ) return { body: { threads: [{ id: "19a0000000000001" }, { id: "bad/../id" }], resultSizeEstimate: 2 } };
-    if (p === "threads/19a0000000000001" && u.searchParams.get("format") === "metadata") return { body: { id: "19a0000000000001", messages: [{ id: "19a0000000000001", labelIds: ["UNREAD", "INBOX", "STARRED"], internalDate: String(Date.now() - 60000), snippet: "Can we meet &amp; talk?", payload: { headers: [{ name: "From", value: "\"Lee, Kim\" <kim@x.com>" }, { name: "Subject", value: "Meeting" }] } }] } };
+    if (p === "threads/19a0000000000001" && u.searchParams.get("format") === "metadata") return { body: { id: "19a0000000000001", messages: [{ id: "19a0000000000001", labelIds: ["UNREAD", "INBOX", "STARRED"], internalDate: String(Date.now() - 60000), snippet: "Can we meet &amp; talk?", payload: { headers: [{ name: "From", value: "\"Lee, Kim\" <kim@x.com>" }, { name: "Subject", value: "Meeting" }].concat(u.searchParams.getAll("metadataHeaders").includes("List-Unsubscribe-Post") ? [{ name: "List-Unsubscribe", value: "<https://x.com/u?id=7>" }, { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" }] : []) } }] } };
     if (p === "threads/19a0000000000001" && u.searchParams.get("format") === "full") return { body: { id: "19a0000000000001", messages: [{ id: "19a0000000000001", labelIds: ["UNREAD"], internalDate: "1700000000000", payload: { mimeType: "multipart/alternative", headers: [{ name: "From", value: "Kim <kim@x.com>" }, { name: "Subject", value: "Meeting" }, { name: "Message-ID", value: "<abc@x.com>" }, { name: "To", value: "me@company.com" }, { name: "List-Unsubscribe", value: "<mailto:leave@list.x.com?subject=unsubscribe>, <https://x.com/u?id=7>" }, { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" }], parts: [
       { mimeType: "text/plain", headers: [{ name: "Content-Type", value: "text/plain; charset=UTF-8" }], body: { data: b64u("Здравей <b>") } },
       { mimeType: "text/html", headers: [{ name: "Content-Type", value: "text/html; charset=UTF-8" }], body: { data: b64u("<p>Здравей</p><script>x</script>") } },
@@ -289,6 +289,11 @@ async function t_background_api() {
   ok(me && me.mode === "api" && me.unread === 42 && me.messages.length === 1, "api account checked (42 unread, bad id dropped)");
   const m = me.messages[0];
   ok(m.from === "Lee, Kim" && m.fromEmail === "kim@x.com" && m.starred && m.snippet === "Can we meet & talk?", "api message parsed");
+  eq(m.unsub, { https: "https://x.com/u?id=7", mailto: null, oneClick: true, source: "header", mid: "19a0000000000001" }, "list email carries its unsubscribe offer, no extra request");
+  const um = (id, labelIds, v) => ({ id, labelIds, payload: { headers: v ? [{ name: "list-unsubscribe", value: v }] : [] } });
+  eq(GApi.threadUnsub([um("19a0000000000001", [], "<https://x.com/old>"), um("19a0000000000002", [], "<https://x.com/new>"), um("19a0000000000003", [], "")]).mid, "19a0000000000002", "thread: newest message that offers unsubscribe is used");
+  eq(GApi.threadUnsub([um("19a0000000000001", ["SPAM"], "<https://x.com/u>")]), null, "no unsubscribe offer on mail in Spam");
+  eq(GApi.threadUnsub([um("19a0000000000001", [], "")]), null, "no header, no offer");
   const th = await readThread(me.id, m.id);
   ok(th.ok && th.messages[0].text.startsWith("Здравей") && th.messages[0].html.includes("<p>Здравей</p>") && th.messages[0].attachments[0].name === "plan.pdf", "api thread decoded with UTF-8 and attachment listed");
   eq(th.messages[0].unsub, { https: "https://x.com/u?id=7", mailto: { to: "leave@list.x.com", subject: "unsubscribe", body: "" }, oneClick: true, source: "header" }, "api thread carries the List-Unsubscribe targets");
@@ -309,6 +314,39 @@ async function t_background_api() {
   if (web) {
     a = await doAction(web.id, ["18c2000000000001"], "inbox");
     ok(!a.ok && /Google sign-in/.test(a.error), "undo archive refused for no-setup accounts");
+  }
+
+  /* key expired: a lost connection is not a lost sign-in */
+  {
+    const okFlow = window.__authFlow;
+    const okApi = FX.apiHandler;
+    const meNow = async () => (await checkAll()).accounts.find((x) => x.email === "me@company.com");
+    const google = (error) => async (o) => "https://abc123.extensions.allizom.org/#state=" + new URL(o.url).searchParams.get("state") + "&error_subtype=access_denied&error=" + error;
+    const firefoxSays = async () => { throw new Error("Requires user interaction"); };
+
+    await GApi.forget("me@company.com");
+    window.__authFlow = firefoxSays;
+    FX.apiHandler = async () => { throw new TypeError("NetworkError"); };
+    let x = await meNow();
+    ok(!x.needsSignIn && x.error === "Could not reach Gmail.", "offline at renewal: no sign-in request " + x.error);
+
+    FX.apiHandler = okApi;
+    x = await meNow();
+    ok(x.needsSignIn, "Google reachable but Firefox needs a window: sign-in requested");
+
+    window.__authFlow = google("interaction_required");
+    x = await meNow();
+    ok(x.needsSignIn, "Google refuses silently: sign-in requested");
+
+    window.__authFlow = google("temporarily_unavailable");
+    x = await meNow();
+    ok(!x.needsSignIn && x.error, "Google temporarily down: no sign-in request");
+
+    let calls = 0;
+    window.__authFlow = async (o) => { if (!calls++) throw new Error("Requires user interaction"); return okFlow(o); };
+    x = await meNow();
+    ok(!x.error && calls === 2, "connection back a moment later: renewed without asking");
+    window.__authFlow = okFlow;
   }
 
   /* label switcher: one label on demand, not saved into the state */
@@ -363,14 +401,57 @@ async function t_background_api() {
 
   /* unsubscribe */
   const tabsBefore = __log.tabsCreated.length;
-  let un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: me.id, how: "mail", target: { mailto: { to: "leave@list.x.com", subject: "unsubscribe", body: "" } } });
+  const realTimeout = window.setTimeout;
+  window.setTimeout = (f, ms, ...x) => realTimeout(f, ms === 6000 ? 300 : ms, ...x); /* the Undo wait, shortened */
+  const U = (o) => browser.runtime.sendMessage(Object.assign({ type: "unsubscribe", accountId: me.id, name: "List" }, o));
+  const R = (key) => browser.runtime.sendMessage({ type: "unsubResult", key });
+  const posts = () => FX.requests.filter((x) => x.method === "POST" && /^https:\/\/(x\.com|dead\.example)\//.test(x.url));
+  const toList = { mailto: { to: "leave@list.x.com", subject: "unsubscribe", body: "" } };
+  const beforeMail = sent.length;
+  let un = await U({ how: "mail", mid: "19a00000000000a1", target: toList });
+  ok(un.ok && un.key && sent.length === beforeMail, "unsubscribe email waits for Undo first");
+  let fin = await R(un.key);
   const rawU = atob(sent[sent.length - 1].raw.replace(/-/g, "+").replace(/_/g, "/"));
-  ok(un.ok && /^To: leave@list\.x\.com$/m.test(rawU) && /^Subject: unsubscribe$/m.test(rawU) && /^From: me@company\.com$/m.test(rawU) && !sent[sent.length - 1].threadId, "unsubscribe email sent from the account to the list address only");
+  ok(fin.ok && fin.how === "mail" && sent.length === beforeMail + 1 && /^To: leave@list\.x\.com$/m.test(rawU) && /^Subject: unsubscribe$/m.test(rawU) && /^From: me@company\.com$/m.test(rawU) && !sent[sent.length - 1].threadId, "unsubscribe email sent from the account to the list address only");
   const nSent = sent.length;
-  un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: me.id, how: "mail", target: { mailto: { to: "a@x.com, spy@evil.com" } } });
+  un = await U({ how: "mail", mid: "19a00000000000a1", target: toList });
+  ok(un.done && sent.length === nSent, "the same email is not unsubscribed twice");
+  un = await U({ how: "mail", mid: "19a00000000000a2", target: { mailto: { to: "a@x.com, spy@evil.com" } } });
   ok(!un.ok && sent.length === nSent, "unsubscribe to two addresses refused");
-  un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: me.id, how: "mail", target: { mailto: { to: "a@x.com\r\nBcc: spy@evil.com" } } });
+  un = await U({ how: "mail", mid: "19a00000000000a2", target: { mailto: { to: "a@x.com\r\nBcc: spy@evil.com" } } });
   ok(!un.ok && sent.length === nSent, "unsubscribe address with a line break refused");
+
+  const two = await Promise.all([1, 2].map(() => U({ how: "post", mid: "19a00000000000b1", target: { https: "https://x.com/u?id=7" } })));
+  const pend = await browser.runtime.sendMessage({ type: "unsubState" });
+  ok(two[0].key === two[1].key && pend.pending.length === 1 && posts().length === 0, "one-click: double press gives one waiting request, nothing sent yet");
+  fin = await R(two[0].key);
+  const pr = posts();
+  ok(fin.ok && fin.how === "post" && pr.length === 1 && pr[0].url === "https://x.com/u?id=7" && pr[0].body === "List-Unsubscribe=One-Click", "one-click: exactly one POST with the RFC 8058 text");
+  ok(pr[0].init.credentials === "omit" && pr[0].init.mode === "no-cors" && pr[0].init.referrerPolicy === "no-referrer" && !JSON.stringify(pr[0].headers).includes("Bearer"), "one-click: no cookies, no referrer, no Google key");
+  const undone = await U({ how: "post", mid: "19a00000000000b2", target: { https: "https://x.com/u?id=8" } });
+  const undoR = await browser.runtime.sendMessage({ type: "unsubUndo", key: undone.key });
+  await sleep(500);
+  ok(undoR.ok && posts().length === 1 && !(await browser.runtime.sendMessage({ type: "unsubState" })).pending.length, "Undo in time: nothing is sent");
+  ok(!(await browser.runtime.sendMessage({ type: "unsubUndo", key: two[0].key })).ok, "Undo after sending says no");
+  /* nobody waits for the answer: the popup was closed */
+  await U({ how: "post", mid: "19a00000000000b3", target: { https: "https://x.com/u?id=9" } });
+  await sleep(500);
+  const doneState = await browser.runtime.sendMessage({ type: "unsubState" });
+  ok(posts().length === 2 && doneState.done.includes(me.id + "|19a00000000000b3"), "popup closed during the wait: still sent once and remembered");
+  ok(!JSON.stringify(await browser.storage.local.get("unsubDone")).includes("x.com/"), "only account, email number and time kept on disk");
+  un = await U({ how: "post", mid: "19a00000000000b4", target: { https: "https://dead.example/u", mailto: toList.mailto } });
+  fin = await R(un.key);
+  ok(fin.ok && fin.how === "mail" && sent.length === nSent + 1, "one-click server down: falls back to the unsubscribe email");
+  const nNote = __log.notifications.length;
+  await U({ how: "post", mid: "19a00000000000b5", target: { https: "https://dead.example/u" } });
+  await sleep(500);
+  ok(!(await browser.runtime.sendMessage({ type: "unsubState" })).done.some((k) => k.endsWith("b5")) && __log.notifications.slice(nNote).some((n) => n.title === "Not unsubscribed from List"), "failure with the popup closed: not marked, a notification says so");
+  un = await U({ how: "post", mid: "../x", target: { https: "https://x.com/u" } });
+  ok(!un.ok, "bad email id refused");
+  for (const badUrl of ["http://x.com/u", "https://192.168.1.1/u", "https://router.lan/u", "https://localhost/u"]) ok(!(await U({ how: "post", mid: "19a00000000000b6", target: { https: badUrl } })).ok, "one-click refuses " + badUrl);
+  window.setTimeout = realTimeout;
+  const h = (o) => Object.assign({ https: "", mailto: null, oneClick: false, source: "header" }, o);
+  eq([MC.unsubWay("api", h({ https: "https://x.com/u", oneClick: true, mailto: {} })), MC.unsubWay("api", h({ https: "https://x.com/u", mailto: {} })), MC.unsubWay("api", h({ https: "https://x.com/u" })), MC.unsubWay("web", h({ mailto: {} })), MC.unsubWay("api", null)], ["post", "mail", "web", "compose", ""], "order: one-click, email, page, Gmail compose");
   un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: me.id, how: "web", target: { https: "https://x.com/u?id=7" } });
   const tab = __log.tabsCreated[__log.tabsCreated.length - 1];
   ok(un.ok && tab.url === "https://x.com/u?id=7" && tab.active === false, "unsubscribe page opened in a background tab");
@@ -379,12 +460,12 @@ async function t_background_api() {
     un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: me.id, how: "web", target: { https: badUrl } });
     ok(!un.ok && __log.tabsCreated.length === n, "unsubscribe refuses " + badUrl);
   }
-  un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: me.id, how: "post", target: { https: "https://x.com/u" } });
+  un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: me.id, how: "nope", target: { https: "https://x.com/u" } });
   ok(!un.ok, "unknown unsubscribe way refused");
   ok(__log.tabsCreated.length === tabsBefore + 1, "only one tab opened by the unsubscribe tests");
   if (web) {
     un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: web.id, how: "mail", target: { mailto: { to: "leave@list.x.com" } } });
-    ok(!un.ok && sent.length === nSent, "no-setup account cannot send the unsubscribe email itself");
+    ok(!un.ok && sent.length === nSent + 1, "no-setup account cannot send the unsubscribe email itself");
     un = await browser.runtime.sendMessage({ type: "unsubscribe", accountId: web.id, how: "compose", target: { mailto: { to: "leave@list.x.com", subject: "" } } });
     const ct = new URL(__log.tabsCreated[__log.tabsCreated.length - 1].url);
     ok(un.ok && ct.hostname === "mail.google.com" && ct.searchParams.get("view") === "cm" && ct.searchParams.get("to") === "leave@list.x.com" && ct.searchParams.get("su") === "Unsubscribe", "no-setup account gets Gmail compose filled in");

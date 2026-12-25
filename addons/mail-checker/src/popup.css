@@ -220,9 +220,12 @@ body.searching .title-switch, body.searching .appbar .spacer, body.searching #bt
 .row .avatar-img { position: absolute; left: 14px; top: 12px; width: 36px; height: 36px; font-size: 15px; }
 .row .acct-mark { position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px; border-radius: 0 3px 3px 0; background: var(--acc, transparent); }
 .row-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.from { flex: 1; min-width: 0; font-weight: 700; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-who { flex: 1; min-width: 0; display: flex; align-items: baseline; }
+/* a long name gives way, so the link stays clear of the buttons shown on hover */
+.row.has-unsub .row-who { max-width: calc(100% - 175px); }
+.from { flex: 0 1 auto; min-width: 0; font-weight: 700; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-count { color: var(--faint); font-size: 12px; font-weight: 400; margin-left: 5px; }
-.time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; flex: none; font-weight: 600; }
+.time { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; flex: none; font-weight: 600; }
 .subject { font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; padding-right: 26px; }
 .star-mark { width: 13px; height: 13px; margin-right: 5px; vertical-align: -2px; color: var(--star); }
 .snippet {
@@ -246,7 +249,7 @@ body.searching .title-switch, body.searching .appbar .spacer, body.searching #bt
 body.compact .row { display: flex; align-items: center; gap: 12px; min-height: 0; height: 40px; padding: 0 12px 0 46px; margin-bottom: 2px; border-radius: 6px; }
 body.compact .row .avatar-img { width: 24px; height: 24px; font-size: 11px; top: 8px; left: 12px; }
 body.compact .row-top { display: contents; }
-body.compact .from { flex: 0 0 160px; }
+body.compact .row-who, body.compact .row.has-unsub .row-who { flex: 0 0 200px; max-width: none; }
 body.compact .line2 { flex: 1; min-width: 0; display: flex; gap: 6px; overflow: hidden; white-space: nowrap; }
 body.compact .subject { flex: none; max-width: 60%; margin: 0; padding: 0; }
 body.compact .snippet { flex: 1; min-width: 0; margin: 0; display: block; white-space: nowrap; text-overflow: ellipsis; padding: 0; }
@@ -339,13 +342,16 @@ body.compact .quick { top: 5px; }
 .read-from { display: flex; align-items: baseline; min-width: 0; white-space: nowrap; }
 .read-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .read-addr { color: var(--muted); margin-left: 6px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-/* Gmail web: a quiet underlined "Unsubscribe" right after the sender. */
-.read-unsub {
-  flex: none; margin-left: 8px; padding: 0; border: 0; background: none; color: var(--muted);
-  font: inherit; font-size: 12px; text-decoration: underline; cursor: pointer;
+/* Gmail web: "Unsubscribe" right after the sender, in the list and in an open email.
+   Blue (the link colour) means it can be pressed; what became of it is grey. */
+/* not selectable: a double click would highlight the word */
+.unsub { user-select: none; flex: none; margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; white-space: nowrap; }
+.unsub-link {
+  padding: 0; border: 0; background: none; color: var(--accent);
+  font: inherit; font-weight: 600; cursor: pointer;
 }
-.read-unsub:hover { color: var(--text); }
-.read-unsub:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 2px; }
+.unsub-link:hover, .unsub-link:focus-visible { text-decoration: underline; }
+.unsub-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 2px; }
 .read-to { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .read-date { color: var(--muted); font-size: 12px; flex: none; align-self: flex-start; }
 .thread-list { flex: none; max-height: 92px; overflow-y: auto; border-top: 1px solid var(--line); padding: 3px 0; }
@@ -424,10 +430,6 @@ select.c-input { appearance: auto; }
 .menu-hint { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
 .menu-head { padding: 6px 10px 3px; color: var(--faint); font-size: 11.5px; }
 .menu-sep { height: 1px; background: var(--line); margin: 4px 6px; }
-.confirm { padding: 10px 12px 8px; width: 290px; }
-.confirm-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.confirm-note { margin: 6px 0 12px; color: var(--muted); font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
-.confirm-buttons { display: flex; justify-content: flex-end; gap: 8px; }
 .toast {
   position: fixed; left: 14px; bottom: 38px; z-index: 11; display: flex; align-items: center; gap: 20px;
   padding: 9px 14px; border-radius: 6px; background: var(--toast); color: var(--toast-text); font-size: 12.5px; max-width: 460px;
@@ -451,7 +453,11 @@ select.c-input { appearance: auto; }
   .title-switch { font-size: 15px; }
   body.compact .row { display: block; height: auto; padding: 8px 12px 8px 46px; }
   body.compact .row-top { display: flex; }
-  body.compact .from { flex: 1; }
+  body.compact .row-who { flex: 1; }
+  .row.has-unsub .row-who, body.compact .row.has-unsub .row-who { flex: 1; max-width: none; }
+  /* no room for both side by side: the buttons drop below the sender's line */
+  .row.has-unsub .quick, body.compact .row.has-unsub .quick { top: 31px; }
+  .row.has-unsub:hover .time { visibility: visible; }
   body.compact .snippet { display: none; }
   body.compact .row-star { display: none; }
   .row { padding-right: 12px; }

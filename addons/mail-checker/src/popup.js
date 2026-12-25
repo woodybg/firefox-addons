@@ -22,6 +22,8 @@ const ui = {
   mode: "list",          /* list | read | compose */
   undo: null,            /* { run } for the toast's Undo button */
   folded: new Set(),     /* account ids whose mail is hidden in All accounts (storage.local foldedAccounts) */
+  unsubDone: new Set(),    /* "account|message" keys already unsubscribed from */
+  unsubPending: new Set(), /* the same, while the request can still be undone */
   acctAnchor: null       /* account bar button the account menu was opened from, if any */
 };
 
@@ -83,6 +85,19 @@ function openUrl(url, background) {
 function openSettings() {
   browser.runtime.openOptionsPage();
   if (!isSidebar) window.close();
+}
+
+/* A Google sign-in account whose permission ran out: open Google's window for that
+   address straight away. The background runs it, because this popup closes as soon
+   as Google's window takes focus. Without a Client ID the setup lives in Settings. */
+function signInWithGoogle(acc) {
+  if (!MC.cleanClientId(ui.opts.apiClientId)) { openSettings(); return; }
+  toast("Opening Google sign-in for " + acc.email + "…");
+  send({ type: "apiSignInFromPopup", email: acc.email, quiet: isSidebar }).then((r) => {
+    if (r && r.ok) toast("Signed in as " + acc.email + ".");
+    else if (r && r.needsSettings) openSettings();
+    else toast((r && r.error) || "Google sign-in did not finish.", true);
+  }, () => {});
 }
 
 /* ---------- look ---------- */
@@ -438,7 +453,12 @@ function renderList() {
       section.classList.add("folded");
     } else if (acc.error) {
       const note = el("div", "note error", acc.error + " ");
-      if (acc.service === "abv" || acc.needsSignIn) {
+      if (acc.needsSignIn && acc.mode === "api") {
+        const fix = el("button", "link", "Sign in with Google");
+        fix.type = "button";
+        fix.addEventListener("click", () => signInWithGoogle(acc));
+        note.append(fix);
+      } else if (acc.service === "abv" || acc.needsSignIn) {
         const fix = el("button", "link", "Sign in again");
         fix.type = "button";
         fix.addEventListener("click", openSettings);
@@ -541,7 +561,11 @@ function messageRow(acc, m, showColor) {
   const top = el("div", "row-top");
   const from = el("span", "from", senderName(m));
   if (m.count > 1) from.append(el("span", "thread-count", String(m.count)));
-  top.append(from);
+  const who = el("span", "row-who");
+  who.append(from);
+  const unsub = m.unsub && !m.snoozeUntil ? unsubLink(acc, m, senderName(m), m.unsub, m.unsub.mid) : null;
+  if (unsub) { who.append(unsub); row.classList.add("has-unsub"); }
+  top.append(who);
   if (m.snoozeUntil) top.append(el("span", "snooze-until", "Until " + MC.formatFullDate(m.snoozeUntil, ui.opts.clock)));
   else top.append(el("span", "time", MC.formatTime(m.time, ui.opts.clock)));
   const line2 = el("div", "line2");
@@ -932,13 +956,8 @@ function readHeader(acc, m, detail, unsub) {
   line.append(el("span", "read-name", name));
   const addr = (detail && detail.fromEmail) || m.fromEmail;
   if (addr) line.append(el("span", "read-addr", "<" + addr + ">"));
-  if (unsub) {
-    const u = el("button", "read-unsub", "Unsubscribe");
-    u.type = "button";
-    u.setAttribute("aria-haspopup", "dialog");
-    u.addEventListener("click", (ev) => { ev.stopPropagation(); unsubConfirm(u, acc, m, name, unsub); });
-    line.append(u);
-  }
+  const u = unsubLink(acc, m, name, unsub, (detail && detail.id) || m.id);
+  if (u) line.append(u);
   who.append(line);
   if (detail && detail.to) who.append(el("div", "read-to", "to " + detail.to + (detail.cc ? ", cc " + detail.cc : "")));
   meta.append(avatar(name, MC.senderColor(addr || name)), who, el("span", "read-date", MC.formatFullDate((detail && detail.time) || m.time, ui.opts.clock)));
@@ -970,7 +989,7 @@ function renderReader() {
   if (t.kind === "api") {
     const msgs = t.messages || [];
     detail = msgs[ui.shownIndex] || msgs[msgs.length - 1];
-    parts.push(readHeader(acc, m, detail, detail && unsubFor(t, ui.shownIndex, detail.unsub, detail.html)));
+    parts.push(readHeader(acc, m, detail, detail && !detail.spam && unsubFor(t, ui.shownIndex, detail.unsub, detail.html)));
     if (msgs.length > 1) {
       const list = el("div", "thread-list");
       msgs.forEach((x, i) => {
@@ -1044,58 +1063,87 @@ function unsubFor(thread, key, fromHeader, html) {
   return thread.unsubCache[key];
 }
 
-/* Which way to unsubscribe, best first, as Gmail does: a quiet email from
-   your own account, else the sender's page, else a filled-in email to send. */
-function unsubPlan(acc, unsub) {
-  if (unsub.mailto && acc.mode === "api") return { how: "mail", note: `Sends an unsubscribe email to ${unsub.mailto.to} from your account.` };
-  if (unsub.https) {
-    return { how: "web", note: unsub.source === "body" ? "Opens the unsubscribe link from this email in a new tab." : "Opens the sender's unsubscribe page in a new tab." };
-  }
-  if (unsub.mailto) return { how: "compose", note: `Opens a filled-in email to ${unsub.mailto.to} in Gmail. Press Send there.` };
-  return null;
+/* The blue "Unsubscribe" after a sender's name, as in Gmail's own
+   list, or what became of it. mid is the message the offer came from. */
+function unsubLink(acc, m, name, unsub, mid) {
+  const way = MC.unsubWay(acc.mode, unsub);
+  if (!way) return null;
+  const key = acc.id + "|" + mid;
+  const node = el("span", "unsub");
+  node.dataset.unsub = key;
+  /* also once the link has turned into text: a double click must not open the email */
+  node.addEventListener("click", (ev) => ev.stopPropagation());
+  node._draw = () => {
+    if (ui.unsubDone.has(key)) { node.replaceChildren(el("span", "unsub-note", "Unsubscribe sent")); return; }
+    if (ui.unsubPending.has(key)) { node.replaceChildren(el("span", "unsub-note", "Unsubscribing…")); return; }
+    const b = el("button", "unsub-link", "Unsubscribe");
+    b.type = "button";
+    b.setAttribute("aria-label", "Unsubscribe from " + name);
+    b.title = way === "post" ? "Ask " + new URL(unsub.https).hostname + " to stop these emails"
+      : way === "mail" ? "Send an unsubscribe email to " + unsub.mailto.to
+      : way === "web" ? "Open " + new URL(unsub.https).hostname + " in a new tab to unsubscribe"
+      : "Open a filled-in unsubscribe email in Gmail";
+    b.addEventListener("click", (ev) => { ev.stopPropagation(); doUnsubscribe(acc, m, name, unsub, way, mid); });
+    node.replaceChildren(b);
+  };
+  node._draw();
+  return node;
 }
 
-function unsubConfirm(anchor, acc, m, name, unsub) {
-  const plan = unsubPlan(acc, unsub);
-  if (!plan) return;
-  const menu = $("menu");
-  const box = el("div", "confirm");
-  const title = el("div", "confirm-title", `Unsubscribe from ${name}?`);
-  title.id = "confirm-title";
-  const buttons = el("div", "confirm-buttons");
-  const cancel = el("button", "push", "Cancel");
-  cancel.type = "button";
-  const go = el("button", "push primary", "Unsubscribe");
-  go.type = "button";
-  buttons.append(cancel, go);
-  box.append(title, el("p", "confirm-note", plan.note), buttons);
-  menu.replaceChildren(box);
-  menu.setAttribute("role", "dialog");
-  menu.setAttribute("aria-labelledby", "confirm-title");
-  const close = () => { hideMenu(); anchor.focus(); };
-  cancel.addEventListener("click", (ev) => { ev.stopPropagation(); close(); });
-  go.addEventListener("click", (ev) => { ev.stopPropagation(); hideMenu(); doUnsubscribe(acc, m, plan, unsub); });
-  box.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); close(); }
-    else if (ev.key === "Enter" && ev.target !== cancel) { ev.preventDefault(); ev.stopPropagation(); go.click(); }
-    else if (ev.key === "Tab") { ev.preventDefault(); (document.activeElement === go ? cancel : go).focus(); }
-    else ev.stopPropagation();  /* no mail shortcuts while the question is open */
-  });
-  placeMenu(anchor, true);
-  go.focus();
+function drawUnsub(key) {
+  for (const n of document.querySelectorAll("[data-unsub]")) if (n.dataset.unsub === key) n._draw();
 }
 
-async function doUnsubscribe(acc, m, plan, unsub) {
-  let res;
-  try {
-    res = await send({ type: "unsubscribe", accountId: acc.id, how: plan.how, target: { https: unsub.https || "", mailto: unsub.mailto || null } });
-  } catch (e) {
-    res = { ok: false, error: "Something went wrong." };
+async function doUnsubscribe(acc, m, name, unsub, way, mid) {
+  const key = acc.id + "|" + mid;
+  const waits = way === "post" || way === "mail";
+  if (waits) {
+    if (ui.unsubPending.has(key)) return;
+    ui.unsubPending.add(key);
+    drawUnsub(key);
   }
-  if (!res || !res.ok) { toast((res && res.error) || "Could not unsubscribe.", true); return; }
-  if (plan.how === "compose") { if (!isSidebar) window.close(); return; }
-  toast(plan.how === "mail" ? "Unsubscribe request sent" : "Opened the unsubscribe page in a new tab", false,
-    { label: "Report spam", run: () => act(acc, m, "spam") });
+  const target = { https: unsub.https || "", mailto: unsub.mailto || null };
+  const res = await send({ type: "unsubscribe", accountId: acc.id, mid, name, how: way, target }).catch(() => null);
+  if (!res || !res.ok) {
+    ui.unsubPending.delete(key);
+    drawUnsub(key);
+    toast((res && res.error) || "Could not unsubscribe.", true);
+    return;
+  }
+  const spam = { label: "Report spam", run: () => act(acc, m, "spam") };
+  if (way === "compose") { if (!isSidebar) window.close(); return; }
+  if (way === "web") { toast("Opened the sender's page in a new tab. Finish there.", false, spam); return; }
+  if (res.done) { ui.unsubPending.delete(key); ui.unsubDone.add(key); drawUnsub(key); return; }
+  followUnsub(key, name, spam, unsub.https && (() => send({ type: "unsubscribe", accountId: acc.id, mid, how: "web", target })));
+}
+
+/* Undo while the background waits, then the outcome. Also used when the popup
+   is opened again during the wait (then without Report spam and the page). */
+async function followUnsub(key, name, spam, openPage) {
+  const undo = { run: async () => {
+    const r = await send({ type: "unsubUndo", key }).catch(() => null);
+    toast(r && r.ok ? "Not unsubscribed" : "Too late to undo, the request is already sent.", !(r && r.ok));
+  } };
+  toast("Unsubscribing from " + name, false, undo);
+  const res = await send({ type: "unsubResult", key }).catch(() => null);
+  ui.unsubPending.delete(key);
+  if (res && res.ok) ui.unsubDone.add(key);
+  drawUnsub(key);
+  if (res && res.cancelled) return;
+  if (!res || !res.ok) {
+    toast((res && res.error) || "Could not unsubscribe.", true, res && res.page && openPage ? { label: "Open their page", run: openPage } : null);
+    return;
+  }
+  /* Don't take away the Undo of something done meanwhile. */
+  if (!ui.undo || ui.undo === undo) toast("Unsubscribe request sent", false, spam);
+}
+
+async function loadUnsub() {
+  const r = await send({ type: "unsubState" }).catch(() => null);
+  if (!r) return;
+  ui.unsubDone = new Set(r.done);
+  ui.unsubPending = new Set(r.pending.map((p) => p.key));
+  for (const p of r.pending) followUnsub(p.key, p.name || "this sender", null, null);
 }
 
 function fmtSize(n) {
@@ -1463,6 +1511,7 @@ document.addEventListener("keydown", (ev) => {
     if (ui.mode !== "list") { ev.preventDefault(); closeReader(); }
     return;
   }
+  if (ev.target && ev.target.classList && ev.target.classList.contains("unsub-link") && (ev.key === "Enter" || ev.key === " ")) return;
   if (ev.target && ev.target.id === "btn-theme" && (ev.key === "Enter" || ev.key === " ")) return;
   /* Inside an open menu: arrows move between items, Enter/Space press the item. */
   const inMenu = ev.target && ev.target.closest && ev.target.closest("#menu, #acct-menu");
@@ -1599,7 +1648,7 @@ browser.storage.onChanged.addListener((changes, area) => {
   const { lastAccount, foldedAccounts } = await browser.storage.local.get(["lastAccount", "foldedAccounts"]).catch(() => ({}));
   if (Array.isArray(foldedAccounts)) ui.folded = new Set(foldedAccounts.filter((x) => typeof x === "string"));
   ui.view = { accountId: pickStartView(typeof lastAccount === "string" ? lastAccount : ""), label: "" };
-  await loadSnoozed();
+  await Promise.all([loadSnoozed(), loadUnsub()]);
   renderAll();
   refreshDnd();
   send({ type: "ack" }).catch(() => {});

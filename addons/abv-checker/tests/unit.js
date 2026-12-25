@@ -7,6 +7,20 @@ function eq(a, b, name) { const p = JSON.stringify(a) === JSON.stringify(b); res
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const send = (m) => browser.runtime.sendMessage(m);
 
+async function t_unsub() {
+  const f = (h) => MC.findUnsubscribeLink(new DOMParser().parseFromString(h, "text/html"));
+  eq(f('<a href="https://bg.example/o">Отпишете се</a><a href="https://bg.example/x">Още</a>'), "https://bg.example/o", "Bulgarian unsubscribe link found in an email");
+  eq(f('<a href="https://n.example/email/unsubscribe?t=1">click here</a>'), "https://n.example/email/unsubscribe?t=1", "link address says unsubscribe");
+  eq(f('<a href="https://n.example/order">Order</a>'), "", "no unsubscribe link, nothing offered");
+  eq(f('<a href="javascript:alert(1)">Unsubscribe</a><a href="http://n.example/u">Unsubscribe</a><a href="https://10.0.0.1/u">Unsubscribe</a>'), "", "unsafe unsubscribe links refused");
+  const n = __log.tabsCreated.length;
+  let r = await browser.runtime.sendMessage({ type: "unsubscribe", url: "https://bg.example/o" });
+  ok(r.ok && __log.tabsCreated.length === n + 1 && __log.tabsCreated[n].url === "https://bg.example/o" && __log.tabsCreated[n].active === false, "unsubscribe page opened in a background tab");
+  r = await browser.runtime.sendMessage({ type: "unsubscribe", url: "http://bg.example/o" });
+  ok(!r.ok && __log.tabsCreated.length === n + 1, "background refuses an unsafe unsubscribe link");
+  __log.tabsCreated.length = n;
+}
+
 async function t_util() {
   eq(MC.cleanEmail(" Anna@ABV.bg "), "anna@abv.bg", "cleanEmail lowercases");
   eq(MC.cleanEmail("a@b"), "", "cleanEmail rejects no dot");
@@ -736,7 +750,7 @@ async function t_v116() {
 }
 
 (async () => {
-  for (const t of [t_util, t_abvParse, t_shapes, t_abv, t_listProblem, t_open, t_profiles, t_containers, t_prefill, t_messages, t_options11, t_reading, t_folders_snooze, t_v116]) {
+  for (const t of [t_unsub, t_util, t_abvParse, t_shapes, t_abv, t_listProblem, t_open, t_profiles, t_containers, t_prefill, t_messages, t_options11, t_reading, t_folders_snooze, t_v116]) {
     try { await t(); } catch (e) { results.push({ ok: false, name: t.name + " threw: " + e.message + " " + (e.stack || "").split("\n")[1] }); }
   }
   window.__done = true;

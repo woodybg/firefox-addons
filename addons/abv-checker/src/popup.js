@@ -852,7 +852,9 @@ async function unsnooze(acc, m, fromUndo) {
 
 async function openMessage(acc, m) {
   if (ui.mode === "list") ui.readRows = visibleRows();
-  ui.open = { accId: acc.id, key: m.key, m };
+  /* noted now: reading the last unread email takes its folder off the account's list */
+  const folder = (acc.folders || []).find((f) => f.id === (m.fid || acc.inboxFid));
+  ui.open = { accId: acc.id, key: m.key, m, spam: !!folder && folder.role === "spam" };
   ui.selected = m.key;
   ui.detail = null;
   ui.loadImages = ui.opts.alwaysLoadImages;
@@ -916,11 +918,37 @@ function readHeader(acc, m, d) {
   const line = el("div", "read-from");
   line.append(el("span", "read-name", name));
   if (addr && addr !== name) line.append(el("span", "read-addr", "<" + addr + ">"));
+  const link = d ? unsubLink(d, name) : null;
+  if (link) line.append(link);
   who.append(line);
   if (d && d.to) who.append(el("div", "read-to", "to " + d.to + (d.cc ? ", cc " + d.cc : "")));
   meta.append(avatar(name, MC.senderColor(addr || name)), who, el("span", "read-date", MC.formatFullDate((d && d.time) || m.time, ui.opts.clock)));
   h.append(subject, meta);
   return h;
+}
+
+/* The blue "Unsubscribe" after the sender, as in Mail Checker and
+   Gmail, when the opened email has such a link. Only ever looked for in an
+   email that is already open: asking ABV for one marks it as read. The HTML is
+   parsed inert (DOMParser runs nothing). Not for mail in the spam folder. */
+function unsubLink(d, name) {
+  if (d.unsubUrl === undefined) {
+    d.unsubUrl = "";
+    if (d.html && !(ui.open && ui.open.spam)) {
+      try { d.unsubUrl = MC.findUnsubscribeLink(new DOMParser().parseFromString(String(d.html).slice(0, 2 * 1024 * 1024), "text/html")); } catch (e) { d.unsubUrl = ""; }
+    }
+  }
+  if (!d.unsubUrl) return null;
+  const b = el("button", "unsub-link", "Unsubscribe");
+  b.type = "button";
+  b.setAttribute("aria-label", "Unsubscribe from " + name);
+  b.title = "Open " + new URL(d.unsubUrl).hostname + " in a new tab to unsubscribe";
+  b.addEventListener("click", async (ev) => {
+    ev.stopPropagation();
+    const r = await send({ type: "unsubscribe", url: d.unsubUrl }).catch(() => null);
+    toast(r && r.ok ? "Opened the sender's page in a new tab. Finish there." : (r && r.error) || "Could not open the unsubscribe page.", !(r && r.ok));
+  });
+  return b;
 }
 
 function fallbackBody(acc, m, error) {

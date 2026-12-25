@@ -6,6 +6,17 @@ const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome"
 const results = [];
 const check = (c, n) => { results.push([!!c, n]); };
 const errors = [];
+/* contrast of a text element against the first solid background behind it */
+const contrastOf = (loc) => loc.evaluate((n) => {
+  const rgb = (c) => c.match(/[\d.]+/g).map(Number);
+  const lum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  let p = n, bg;
+  do { bg = rgb(getComputedStyle(p).backgroundColor); p = p.parentElement; } while (p && bg[3] === 0);
+  if (bg[3] === 0) bg = [255, 255, 255];
+  const a = lum(rgb(getComputedStyle(n).color).slice(0, 3)), b = lum(bg.slice(0, 3));
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+});
+const isBlueLink = (loc) => loc.evaluate((n) => { const s = getComputedStyle(n); const t = document.createElement("i"); t.style.color = "var(--accent)"; document.body.append(t); const a = getComputedStyle(t).color; t.remove(); return s.color === a && s.fontWeight === "600" && s.backgroundColor === "rgba(0, 0, 0, 0)"; });
 async function popupPage(opts, viewport) {
   const page = await browser.newPage({ viewport: viewport || { width: 720, height: 560 }, colorScheme: (opts && opts.dark) ? "dark" : "light" });
   const ext = [];
@@ -317,6 +328,28 @@ for (const dark of [false, true]) {
   check(await sp.isHidden("#acct-menu") && (await sp.evaluate(() => (window.__opens || []).length)) === 1, "with one account clicking the address opens Gmail, no menu");
   await sp.close();
 }
+{
+  // Expired Google sign-in: the popup's button asks Google for that address, without going to Settings.
+  const expired = (clientId) => `(() => { const o = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => {
+    if (m.type === "apiSignInFromPopup") { window.__signIns = (window.__signIns || []).concat([m]); return { ok: false, error: "You picked a different Google account. Pick " + m.email + " to sign it in again." }; }
+    const r = await o(m); if ((m.type === "getState" || m.type === "check") && r && r.accounts) Object.assign(r.accounts[0], { error: "Google sign-in needed.", needsSignIn: true, messages: [], unread: 0 }); return r; }; })();`;
+  const all = { popupView: "all", apiClientId: "123456789012-abcdefghijklmnop.apps.googleusercontent.com" };
+  let sp = await popupPage({ init: expired(), options: all });
+  const btn = sp.locator(".account[data-acc='gmail:maria.petrova@gmail.com'] .note.error button");
+  check((await btn.textContent()) === "Sign in with Google", "expired Google account offers Sign in with Google");
+  await btn.click();
+  await settle(sp, 200);
+  const si = await sp.evaluate(() => window.__signIns);
+  check(si && si.length === 1 && si[0].email === "maria.petrova@gmail.com", "Sign in with Google asks for that account's address");
+  check(!(await sp.evaluate(() => window.__log.optionsOpened)), "Sign in with Google does not open Settings");
+  check((await sp.textContent("#toast-text")).includes("different Google account"), "wrong account picked shows a plain error");
+  await sp.close();
+  sp = await popupPage({ init: expired(), options: { popupView: "all" } });
+  await sp.click(".account[data-acc='gmail:maria.petrova@gmail.com'] .note.error button");
+  await settle(sp, 200);
+  check(await sp.evaluate(() => window.__log.optionsOpened && !(window.__signIns || []).length), "without a Client ID the button still opens Settings");
+  await sp.close();
+}
 
 const OVERRIDE = () => { const o = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => {
   if (m.type === "apiList") return ["maria.petrova@gmail.com"]; if (m.type === "abvList") return ["maria@abv.bg"]; if (m.type === "apiRedirect") return "https://8f2c1d0e9a.extensions.allizom.org/"; return o(m); }; };
@@ -404,80 +437,101 @@ for (const dark of [false, true]) {
   await cp.close();
 }
 
-// Unsubscribe: quiet link after the sender, like Gmail web
+// Unsubscribe straight from the list: a blue link after the sender, one press, Undo
+for (const [name, opts, vp] of [["light", {}], ["dark", { dark: true }], ["compact", { options: { density: "compact" } }], ["sidebar", { query: "?view=sidebar" }, { width: 330, height: 700 }], ["sidebar-compact", { query: "?view=sidebar", options: { density: "compact" } }, { width: 330, height: 700 }]]) {
+  const up = await popupPage(Object.assign({}, opts, { init: `(() => { const o = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => { const r = await o(m); if (m.type === "getState") r.accounts[0].messages[1].from = "Bank Statements and Everything Else You Never Asked For From The Bank Of Examples International Holdings"; return r; }; })();` }), vp);
+  await settle(up);
+  const links = up.locator(".row .unsub-link");
+  check(await links.count() === 2 && await up.locator(".row >> nth=0 >> .unsub-link").count() === 0, "list shows Unsubscribe only on the emails that offer it (" + name + ")");
+  check(await isBlueLink(links.first()), "it is a semi-bold link in the popup's blue, not a filled button (" + name + ")");
+  const row = up.locator(".row >> nth=1");
+  await up.screenshot({ path: out + "/unsub-list-" + name + ".png" });
+  await row.hover();
+  await settle(up);
+  const l = await links.first().boundingBox(); const f = await row.locator(".from").boundingBox(); const q = await row.locator(".quick").boundingBox(); const r = await row.boundingBox();
+  check(l.width > 60 && l.x >= f.x + f.width && l.x + l.width <= r.x + r.width && f.width > 40, "a long sender name shortens, the link stays whole (" + name + ")");
+  check(l.x + l.width <= q.x || l.y + l.height <= q.y, "the buttons shown on hover never cover the link (" + name + ")");
+  await up.evaluate(() => { document.querySelectorAll(".row")[1].classList.add("selected"); });
+  check(await contrastOf(links.first()) >= 4.5, "link readable on a hovered, selected card (" + name + ")");
+  await up.evaluate(() => { document.querySelectorAll(".row")[1].classList.remove("selected"); });
+  await up.screenshot({ path: out + "/unsub-list-hover-" + name + ".png" });
+  check(await links.first().evaluate((b) => { const c = b.getBoundingClientRect(); return document.elementFromPoint(c.x + c.width / 2, c.y + c.height / 2) === b; }), "the link itself takes the click (" + name + ")");
+  await up.close();
+}
 {
   const up = await popupPage();
   const unsubs = () => up.evaluate(() => window.__unsubs || []);
-  await up.click(".row >> nth=0", { position: { x: 120, y: 40 } });
-  await up.waitForSelector("iframe.mail-frame");
-  await settle(up, 300);
-  const link = up.locator(".read-head .read-from button.read-unsub");
-  check(await link.count() === 1 && (await link.textContent()) === "Unsubscribe", "Unsubscribe link shown after the sender when the email offers one");
-  check(await link.evaluate((b) => getComputedStyle(b).textDecorationLine) === "underline", "Unsubscribe is a quiet underlined link, not a button");
-  await up.screenshot({ path: out + "/unsub-link-light.png" });
-  await link.click();
+  const row = up.locator(".row", { hasText: "Elena" });
+  check((await row.locator(".unsub-link").getAttribute("aria-label")) === "Unsubscribe from Elena Dimitrova", "link names the sender for screen readers");
+  await row.locator(".unsub-link").dblclick();
   await settle(up, 200);
-  check(await up.isVisible("#menu .confirm"), "click asks first");
-  check((await up.textContent(".confirm-title")) === "Unsubscribe from Georgi Ivanov?", "question names the sender");
-  check((await up.textContent(".confirm-note")).includes("leave@trail.example"), "Google sign-in account: says it sends an unsubscribe email to the list address");
-  check((await up.getAttribute("#menu", "role")) === "dialog", "confirm is a dialog for screen readers");
-  check(await up.evaluate(() => document.activeElement && document.activeElement.textContent === "Unsubscribe"), "Unsubscribe button has focus");
-  await up.screenshot({ path: out + "/unsub-confirm-light.png" });
-  await up.keyboard.press("e");
-  await settle(up, 150);
-  check(!(await up.evaluate(() => (window.__actions || []).length)), "mail shortcuts do nothing while the question is open");
-  await up.keyboard.press("Escape");
-  await settle(up, 150);
-  check(await up.isHidden("#menu") && await up.isVisible("#pane-read"), "Esc closes the question and keeps the email open");
-  check(await up.evaluate(() => document.activeElement && document.activeElement.classList.contains("read-unsub")), "focus goes back to the link");
-  await link.click();
-  await up.click(".confirm button:has-text('Cancel')");
-  await settle(up, 150);
-  check(await up.isHidden("#menu") && (await unsubs()).length === 0, "Cancel does nothing");
-  await link.click();
-  await settle(up, 150);
-  await up.keyboard.press("Enter");
-  await settle(up, 250);
   let u = await unsubs();
-  check(u.length === 1 && u[0].how === "mail" && u[0].target.mailto.to === "leave@trail.example", "Enter confirms; email way chosen for a Google sign-in account");
-  check((await up.textContent("#toast-text")) === "Unsubscribe request sent" && (await up.textContent("#toast-undo")) === "Report spam", "toast says sent and offers Report spam");
+  check(u.length === 1 && u[0].how === "post" && u[0].target.https === "https://list.example/u?b=2" && u[0].mid === "19a0000000000003", "one press sends the request, a double press only one; one-click way chosen");
+  check(await up.evaluate(() => String(getSelection())) === "", "a double press highlights no text");
+  check(await up.isVisible("#pane-list") && await up.isHidden("#menu"), "no question asked and the email is not opened");
+  check((await up.textContent("#toast-text")) === "Unsubscribing from Elena Dimitrova" && (await up.textContent("#toast-undo")) === "Undo", "toast names the sender and offers Undo");
+  check((await row.locator(".unsub").textContent()) === "Unsubscribing…" && !(await isBlueLink(row.locator(".unsub-note"))), "row says Unsubscribing, in grey");
   await up.screenshot({ path: out + "/unsub-toast-light.png" });
+  await up.keyboard.press("z");
+  await settle(up, 200);
+  check(await up.evaluate(() => window.__unsubUndone) === "gmail:maria.petrova@gmail.com|19a0000000000003" && (await up.textContent("#toast-text")) === "Not unsubscribed" && await row.locator(".unsub-link").count() === 1, "Z undoes it and the link comes back");
+  await row.locator(".unsub-link").focus();
+  await up.keyboard.press("Enter");
+  await settle(up, 200);
+  check((await unsubs()).length === 2 && await up.isVisible("#pane-list"), "Enter on the focused link unsubscribes and does not open the email");
+  await up.evaluate(() => window.__unsubFinish({ ok: true, how: "post" }));
+  await settle(up, 200);
+  check((await row.locator(".unsub").textContent()) === "Unsubscribe sent" && (await up.textContent("#toast-text")) === "Unsubscribe request sent" && (await up.textContent("#toast-undo")) === "Report spam", "after it is sent: row and toast say so, Report spam offered");
+  await up.evaluate(() => renderList());
+  check(await row.locator(".unsub-link").count() === 0, "still marked as sent after the list is drawn again");
   await up.click("#toast-undo");
   await settle(up, 250);
   const acts = await up.evaluate(() => window.__actions || []);
-  check(acts.length === 1 && acts[0].action === "spam" && acts[0].ids[0] === "19a0000000000001", "Report spam in the toast reports that email");
+  check(acts.length === 1 && acts[0].action === "spam" && acts[0].ids[0] === "19a0000000000003", "Report spam in the toast reports that email");
+  const bank = up.locator(".row", { hasText: "Bank Statements" });
+  await bank.locator(".unsub-link").click();
+  await settle(up, 200);
+  u = await unsubs();
+  check(u[2].how === "web" && (await up.textContent("#toast-text")) === "Opened the sender's page in a new tab. Finish there." && await bank.locator(".unsub-link").count() === 1, "page-only sender: page opened at once, never called unsubscribed");
   await up.close();
 
-  const up2 = await popupPage();
-  await up2.click(".row >> nth=0", { position: { x: 120, y: 40 } });
-  await up2.waitForSelector("iframe.mail-frame");
-  await up2.click(".thread-item >> nth=0");
-  await settle(up2, 200);
-  check(await up2.locator(".read-unsub").count() === 0, "no Unsubscribe link on an email that has none");
-  await up2.keyboard.press("Escape");
-  await settle(up2, 200);
-  await up2.keyboard.press("2");
-  await settle(up2, 300);
-  await up2.click(".row >> nth=0", { position: { x: 120, y: 40 } });
-  await up2.waitForSelector(".read-unsub");
-  await up2.click(".read-unsub");
-  await settle(up2, 150);
-  check((await up2.textContent(".confirm-note")).includes("link from this email"), "no-setup account: says it opens the link found in the email");
-  await up2.click(".confirm button:has-text('Unsubscribe')");
-  await settle(up2, 250);
-  u = await up2.evaluate(() => window.__unsubs || []);
-  check(u.length === 1 && u[0].how === "web" && u[0].target.https === "https://linear.example/unsubscribe?k=2", "body link (unwrapped from Gmail's redirect) opened as a web page");
-  check((await up2.textContent("#toast-text")) === "Opened the unsubscribe page in a new tab", "toast says the page opened");
-  await up2.close();
+  // the open email: same link, same one press
+  const ur = await popupPage();
+  await ur.click(".row >> nth=0", { position: { x: 120, y: 40 } });
+  await ur.waitForSelector("iframe.mail-frame");
+  await ur.click(".read-from .unsub-link");
+  await settle(ur, 200);
+  u = await ur.evaluate(() => window.__unsubs || []);
+  check(u.length === 1 && u[0].how === "post" && u[0].mid === "19a00000000000c3" && await ur.isVisible("#pane-read"), "open email: one press, no question");
+  await ur.evaluate(() => window.__unsubFinish({ ok: false, page: true, error: "The sender's server did not answer." }));
+  await settle(ur, 200);
+  check((await ur.textContent("#toast-text")) === "The sender's server did not answer." && (await ur.textContent("#toast-undo")) === "Open their page" && await ur.locator(".read-from .unsub-link").count() === 1, "failure is said, the link comes back and their page is offered");
+  await ur.click("#toast-undo");
+  await settle(ur, 200);
+  check((await ur.evaluate(() => window.__unsubs))[1].how === "web", "Open their page opens it");
+  await ur.click(".thread-item >> nth=0");
+  await settle(ur, 200);
+  check(await ur.locator(".read-from .unsub-link").count() === 0, "no Unsubscribe link on an email that has none");
+  await ur.keyboard.press("Escape");
+  await ur.keyboard.press("2");
+  await settle(ur, 300);
+  check(await ur.locator(".row .unsub-link").count() === 0, "no-setup account: nothing in the list, Gmail's feed does not say");
+  await ur.click(".row >> nth=0", { position: { x: 120, y: 40 } });
+  await ur.waitForSelector(".read-from .unsub-link");
+  await ur.click(".read-from .unsub-link");
+  await settle(ur, 200);
+  u = await ur.evaluate(() => window.__unsubs);
+  check(u[2].how === "web" && u[2].target.https === "https://linear.example/unsubscribe?k=2", "no-setup account: link found in the open email opens the page");
+  await ur.close();
 
-  const ud = await popupPage({ dark: true });
-  await ud.click(".row >> nth=0", { position: { x: 120, y: 40 } });
-  await ud.waitForSelector(".read-unsub");
-  await settle(ud, 300);
-  await ud.click(".read-unsub");
-  await settle(ud, 200);
-  await ud.screenshot({ path: out + "/unsub-confirm-dark.png" });
-  await ud.close();
+  // popup opened again during the wait
+  const ua = await popupPage({ init: `window.__unsubPending = [{ key: "gmail:maria.petrova@gmail.com|19a0000000000003", name: "Elena Dimitrova", until: Date.now() + 4000 }];` });
+  await settle(ua, 200);
+  check((await ua.textContent("#toast-text")) === "Unsubscribing from Elena Dimitrova" && await ua.isVisible("#toast-undo") && (await ua.locator(".row", { hasText: "Elena" }).locator(".unsub").textContent()) === "Unsubscribing…", "popup opened again during the wait still offers Undo");
+  // the pages themselves may not make requests, whatever the background is allowed
+  const blocked = await ua.evaluate(() => new Promise((r) => { document.addEventListener("securitypolicyviolation", (e) => r(e.effectiveDirective), { once: true }); fetch("https://evil.example/").catch(() => {}); setTimeout(() => r(""), 1000); }));
+  check(blocked === "connect-src" && ua.__ext.length === 0, "popup page cannot send requests anywhere");
+  await ua.close();
 }
 
 // settings page: sidebar with one category at a time
