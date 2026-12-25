@@ -6,6 +6,17 @@ const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome"
 const results = [];
 const check = (c, n) => { results.push([!!c, n]); };
 const errors = [];
+/* contrast of a text element against the first solid background behind it */
+const contrastOf = (loc) => loc.evaluate((n) => {
+  const rgb = (c) => c.match(/[\d.]+/g).map(Number);
+  const lum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  let p = n, bg;
+  do { bg = rgb(getComputedStyle(p).backgroundColor); p = p.parentElement; } while (p && bg[3] === 0);
+  if (bg[3] === 0) bg = [255, 255, 255];
+  const a = lum(rgb(getComputedStyle(n).color).slice(0, 3)), b = lum(bg.slice(0, 3));
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+});
+const isBlueLink = (loc) => loc.evaluate((n) => { const s = getComputedStyle(n); const t = document.createElement("i"); t.style.color = "var(--accent)"; document.body.append(t); const a = getComputedStyle(t).color; t.remove(); return s.color === a && s.fontWeight === "600" && s.backgroundColor === "rgba(0, 0, 0, 0)"; });
 async function popupPage(opts, viewport) {
   const page = await browser.newPage({ viewport: viewport || { width: 720, height: 560 }, colorScheme: (opts && opts.dark) ? "dark" : "light" });
   const ext = [];
@@ -426,13 +437,13 @@ for (const dark of [false, true]) {
   await cp.close();
 }
 
-// Unsubscribe straight from the list: a quiet link after the sender, one press, Undo
+// Unsubscribe straight from the list: a blue link after the sender, one press, Undo
 for (const [name, opts, vp] of [["light", {}], ["dark", { dark: true }], ["compact", { options: { density: "compact" } }], ["sidebar", { query: "?view=sidebar" }, { width: 330, height: 700 }], ["sidebar-compact", { query: "?view=sidebar", options: { density: "compact" } }, { width: 330, height: 700 }]]) {
   const up = await popupPage(Object.assign({}, opts, { init: `(() => { const o = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => { const r = await o(m); if (m.type === "getState") r.accounts[0].messages[1].from = "Bank Statements and Everything Else You Never Asked For From The Bank Of Examples International Holdings"; return r; }; })();` }), vp);
   await settle(up);
   const links = up.locator(".row .unsub-link");
   check(await links.count() === 2 && await up.locator(".row >> nth=0 >> .unsub-link").count() === 0, "list shows Unsubscribe only on the emails that offer it (" + name + ")");
-  check(await links.first().evaluate((b) => { const s = getComputedStyle(b); return s.textDecorationLine === "underline" && s.backgroundColor === "rgba(0, 0, 0, 0)"; }), "it is a quiet underlined link (" + name + ")");
+  check(await isBlueLink(links.first()), "it is a semi-bold link in the popup's blue, not a filled button (" + name + ")");
   const row = up.locator(".row >> nth=1");
   await up.screenshot({ path: out + "/unsub-list-" + name + ".png" });
   await row.hover();
@@ -440,6 +451,9 @@ for (const [name, opts, vp] of [["light", {}], ["dark", { dark: true }], ["compa
   const l = await links.first().boundingBox(); const f = await row.locator(".from").boundingBox(); const q = await row.locator(".quick").boundingBox(); const r = await row.boundingBox();
   check(l.width > 60 && l.x >= f.x + f.width && l.x + l.width <= r.x + r.width && f.width > 40, "a long sender name shortens, the link stays whole (" + name + ")");
   check(l.x + l.width <= q.x || l.y + l.height <= q.y, "the buttons shown on hover never cover the link (" + name + ")");
+  await up.evaluate(() => { document.querySelectorAll(".row")[1].classList.add("selected"); });
+  check(await contrastOf(links.first()) >= 4.5, "link readable on a hovered, selected card (" + name + ")");
+  await up.evaluate(() => { document.querySelectorAll(".row")[1].classList.remove("selected"); });
   await up.screenshot({ path: out + "/unsub-list-hover-" + name + ".png" });
   check(await links.first().evaluate((b) => { const c = b.getBoundingClientRect(); return document.elementFromPoint(c.x + c.width / 2, c.y + c.height / 2) === b; }), "the link itself takes the click (" + name + ")");
   await up.close();
@@ -456,7 +470,7 @@ for (const [name, opts, vp] of [["light", {}], ["dark", { dark: true }], ["compa
   check(await up.evaluate(() => String(getSelection())) === "", "a double press highlights no text");
   check(await up.isVisible("#pane-list") && await up.isHidden("#menu"), "no question asked and the email is not opened");
   check((await up.textContent("#toast-text")) === "Unsubscribing from Elena Dimitrova" && (await up.textContent("#toast-undo")) === "Undo", "toast names the sender and offers Undo");
-  check((await row.locator(".unsub").textContent()) === "Unsubscribing…", "row says Unsubscribing");
+  check((await row.locator(".unsub").textContent()) === "Unsubscribing…" && !(await isBlueLink(row.locator(".unsub-note"))), "row says Unsubscribing, in grey");
   await up.screenshot({ path: out + "/unsub-toast-light.png" });
   await up.keyboard.press("z");
   await settle(up, 200);

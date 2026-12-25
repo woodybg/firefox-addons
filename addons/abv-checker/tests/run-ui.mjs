@@ -8,6 +8,17 @@ const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome"
 const results = [];
 const check = (c, n) => { results.push([!!c, n]); };
 const external = [];
+/* contrast of a text element against the first solid background behind it */
+const contrastOf = (loc) => loc.evaluate((n) => {
+  const rgb = (c) => c.match(/[\d.]+/g).map(Number);
+  const lum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  let p = n, bg;
+  do { bg = rgb(getComputedStyle(p).backgroundColor); p = p.parentElement; } while (p && bg[3] === 0);
+  if (bg[3] === 0) bg = [255, 255, 255];
+  const a = lum(rgb(getComputedStyle(n).color).slice(0, 3)), b = lum(bg.slice(0, 3));
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+});
+const isBlueLink = (loc) => loc.evaluate((n) => { const s = getComputedStyle(n); const t = document.createElement("i"); t.style.color = "var(--accent)"; document.body.append(t); const a = getComputedStyle(t).color; t.remove(); return s.color === a && s.fontWeight === "600" && s.backgroundColor === "rgba(0, 0, 0, 0)"; });
 async function popupPage(opts, viewport) {
   const page = await browser.newPage({ viewport: viewport || { width: 720, height: 560 }, colorScheme: (opts && opts.dark) ? "dark" : "light" });
   page.on("pageerror", (e) => console.log("pageerror:", e.message));
@@ -512,6 +523,7 @@ for (const dark of [false, true]) {
   await up.waitForSelector(".read-from .unsub-link");
   await up.waitForTimeout(300);
   await up.screenshot({ path: out + "/unsub-" + (dark ? "dark" : "light") + ".png" });
+  check(await isBlueLink(up.locator(".unsub-link")) && await contrastOf(up.locator(".unsub-link")) >= 4.5, "Unsubscribe is a readable blue link (" + (dark ? "dark" : "light") + ")");
   await up.focus(".read-from .unsub-link");
   await up.keyboard.press("Enter");
   await up.waitForTimeout(200);

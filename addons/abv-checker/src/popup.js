@@ -927,7 +927,7 @@ function readHeader(acc, m, d) {
   return h;
 }
 
-/* The quiet underlined "Unsubscribe" after the sender, as in Mail Checker and
+/* The blue "Unsubscribe" after the sender, as in Mail Checker and
    Gmail, when the opened email has such a link. Only ever looked for in an
    email that is already open: asking ABV for one marks it as read. The HTML is
    parsed inert (DOMParser runs nothing). Not for mail in the spam folder. */

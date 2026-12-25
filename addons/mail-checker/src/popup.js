@@ -1063,7 +1063,7 @@ function unsubFor(thread, key, fromHeader, html) {
   return thread.unsubCache[key];
 }
 
-/* The quiet underlined "Unsubscribe" after a sender's name, as in Gmail's own
+/* The blue "Unsubscribe" after a sender's name, as in Gmail's own
    list, or what became of it. mid is the message the offer came from. */
 function unsubLink(acc, m, name, unsub, mid) {
   const way = MC.unsubWay(acc.mode, unsub);

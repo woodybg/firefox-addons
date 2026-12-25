@@ -342,14 +342,15 @@ body.compact .quick { top: 5px; }
 .read-from { display: flex; align-items: baseline; min-width: 0; white-space: nowrap; }
 .read-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .read-addr { color: var(--muted); margin-left: 6px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-/* Gmail web: a quiet underlined "Unsubscribe" right after the sender, in the list and in an open email. */
+/* Gmail web: "Unsubscribe" right after the sender, in the list and in an open email.
+   Blue (the link colour) means it can be pressed; what became of it is grey. */
 /* not selectable: a double click would highlight the word */
 .unsub { user-select: none; flex: none; margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; white-space: nowrap; }
 .unsub-link {
-  padding: 0; border: 0; background: none; color: inherit;
-  font: inherit; text-decoration: underline; cursor: pointer;
+  padding: 0; border: 0; background: none; color: var(--accent);
+  font: inherit; font-weight: 600; cursor: pointer;
 }
-.unsub-link:hover { color: var(--text); }
+.unsub-link:hover, .unsub-link:focus-visible { text-decoration: underline; }
 .unsub-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 2px; }
 .read-to { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .read-date { color: var(--muted); font-size: 12px; flex: none; align-self: flex-start; }
