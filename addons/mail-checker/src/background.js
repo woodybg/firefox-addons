@@ -399,41 +399,156 @@ async function readThread(accountId, id) {
   }
 }
 
-/* Unsubscribe, in one of three ways the popup picked:
-   "mail"    send the sender's unsubscribe email (Google sign-in accounts),
-   "web"     open the sender's unsubscribe page in a background tab,
-   "compose" open Gmail's compose window filled in (no-setup accounts).
-   Every target is checked again here; the popup's word is not trusted.
-   No request goes to the sender from the add-on itself. */
-async function unsubscribe(accountId, how, target) {
-  const opts = await MC.getOptions();
+/* ---------- unsubscribe ----------
+   The popup names the way (see MC.unsubWay); every target is checked again
+   here, the popup's word is not trusted.
+   "web" and "compose" open a tab at once: the person finishes there.
+   "post" and "mail" cannot be taken back once sent, so they wait a few seconds
+   for Undo. The wait runs here, so closing the popup neither loses the request
+   nor sends it twice. */
+
+const UNSUB_WAIT_MS = 6000;
+const UNSUB_MAX = 300;
+const unsubPending = new Map(); /* key -> { key, mid, accountId, name, until, timer, result, finish } */
+
+const unsubKey = (accountId, mid) => accountId + "|" + mid;
+
+/* Emails already unsubscribed from: only account, email number and time. */
+async function getUnsubDone() {
+  const { unsubDone } = await browser.storage.local.get("unsubDone");
+  return Array.isArray(unsubDone) ? unsubDone.filter((x) => x && typeof x.accountId === "string" && typeof x.mid === "string") : [];
+}
+
+async function unsubState() {
+  return {
+    done: (await getUnsubDone()).map((x) => unsubKey(x.accountId, x.mid)),
+    pending: [...unsubPending.values()].map((p) => ({ key: p.key, name: p.name, until: p.until }))
+  };
+}
+
+function checkedMailto(v) {
+  const m = v && typeof v === "object" ? v : {};
+  return MC.parseMailto("mailto:" + encodeURIComponent(String(m.to || "")) +
+    "?subject=" + encodeURIComponent(String(m.subject || "")) +
+    "&body=" + encodeURIComponent(String(m.body || "")));
+}
+
+async function unsubscribe(msg) {
+  const accountId = str(msg.accountId);
+  const how = str(msg.how, 10);
   const { acc } = await findAccount(accountId);
   if (!acc || acc.service !== "gmail") return { ok: false, error: "Account not available." };
-  const t = target && typeof target === "object" ? target : {};
+  const t = msg.target && typeof msg.target === "object" ? msg.target : {};
+  const url = MC.safeWebUrl(typeof t.https === "string" ? t.https : "");
+  const mail = checkedMailto(t.mailto);
+
   if (how === "web") {
-    const url = MC.safeWebUrl(typeof t.https === "string" ? t.https : "");
     if (!url) return { ok: false, error: "That unsubscribe link is not safe to open." };
     await browser.tabs.create({ url, active: false });
     return { ok: true, how };
   }
-  const mail = MC.parseMailto("mailto:" + encodeURIComponent(String((t.mailto && t.mailto.to) || "")) +
-    "?subject=" + encodeURIComponent(String((t.mailto && t.mailto.subject) || "")) +
-    "&body=" + encodeURIComponent(String((t.mailto && t.mailto.body) || "")));
-  if (!mail) return { ok: false, error: "That unsubscribe address is not valid." };
-  if (how === "mail") {
-    if (acc.mode !== "api") return { ok: false, error: "Sending needs Google sign-in for this account." };
-    try {
-      await GApi.send(opts, acc.email, { to: mail.to, subject: mail.subject || "Unsubscribe", body: mail.body || "Unsubscribe" });
-    } catch (e) {
-      return { ok: false, error: e instanceof GApi.NeedsSignIn ? "Google sign-in needed." : "Gmail did not send the unsubscribe email." };
-    }
-    return { ok: true, how };
-  }
   if (how === "compose" && acc.mode === "web") {
+    if (!mail) return { ok: false, error: "That unsubscribe address is not valid." };
     await openMail(Gmail.composeUrl(acc.index, { to: mail.to, su: mail.subject || "Unsubscribe", body: mail.body || "Unsubscribe" }), false);
     return { ok: true, how };
   }
-  return { ok: false, error: "Unknown way to unsubscribe." };
+  if (how !== "post" && how !== "mail") return { ok: false, error: "Unknown way to unsubscribe." };
+  if (acc.mode !== "api") return { ok: false, error: "This needs Google sign-in for this account." };
+  if (how === "post" && !url) return { ok: false, error: "That unsubscribe link is not safe to open." };
+  if (how === "mail" && !mail) return { ok: false, error: "That unsubscribe address is not valid." };
+  const mid = str(msg.mid, 40);
+  if (!GApi.ID.test(mid)) return { ok: false, error: "Unknown email." };
+
+  const key = unsubKey(accountId, mid);
+  if ((await getUnsubDone()).some((x) => unsubKey(x.accountId, x.mid) === key)) return { ok: true, done: true, key };
+  /* No await between this check and the set below: a double press can't start two. */
+  const running = unsubPending.get(key);
+  if (running) return { ok: true, key, until: running.until };
+  const p = { key, mid, accountId, name: MC.cleanText(str(msg.name, 200), 80), until: Date.now() + UNSUB_WAIT_MS };
+  p.result = new Promise((resolve) => { p.finish = resolve; });
+  p.timer = setTimeout(async () => {
+    p.timer = 0;
+    let r;
+    try { r = await unsubSend(acc, how, url, mail); } catch (e) { r = { ok: false, error: "Could not unsubscribe." }; }
+    if (r.ok) await rememberUnsub(accountId, mid);
+    unsubPending.delete(key);
+    p.finish(r);
+    if (!r.ok && !popupOpen()) {
+      await showNotification({ url: acc.inboxUrl, title: "Not unsubscribed" + (p.name ? " from " + p.name : ""), message: r.error }).catch(() => {});
+    }
+  }, UNSUB_WAIT_MS);
+  unsubPending.set(key, p);
+  return { ok: true, key, until: p.until };
+}
+
+function unsubResult(key) {
+  const p = unsubPending.get(key);
+  return p ? p.result : Promise.resolve(null);
+}
+
+/* Undo works until the moment the request goes out. */
+function unsubUndo(key) {
+  const p = unsubPending.get(key);
+  if (!p || !p.timer) return { ok: false };
+  clearTimeout(p.timer);
+  unsubPending.delete(key);
+  p.finish({ ok: false, cancelled: true });
+  return { ok: true };
+}
+
+async function rememberUnsub(accountId, mid) {
+  const list = await getUnsubDone();
+  list.push({ accountId, mid, at: Date.now() });
+  await browser.storage.local.set({ unsubDone: list.slice(-UNSUB_MAX) });
+}
+
+function popupOpen() {
+  try {
+    return browser.extension.getViews().some((w) => w.location.pathname === "/popup.html");
+  } catch (e) { return false; }
+}
+
+async function unsubSend(acc, how, url, mail) {
+  if (how === "post" && await postUnsubscribe(url)) return { ok: true, how };
+  if (mail) {
+    try {
+      await GApi.send(await MC.getOptions(), acc.email, { to: mail.to, subject: mail.subject || "Unsubscribe", body: mail.body || "Unsubscribe" });
+      return { ok: true, how: "mail" };
+    } catch (e) {
+      return { ok: false, page: !!url, error: e instanceof GApi.NeedsSignIn ? "Google sign-in needed." : "Gmail did not send the unsubscribe email." };
+    }
+  }
+  return { ok: false, page: true, error: "The sender's server did not answer." };
+}
+
+/* RFC 8058 one-click: a fixed text sent to the https address the sender put
+   in the email's List-Unsubscribe header. This is the only request the add-on
+   makes to anyone but Google and ABV, and only after a press. It carries no
+   cookies, no referrer and no add-on id (Firefox sends "Origin: null").
+   "no-cors" needs no extra permission and also means the answer can't be read:
+   true = the server was reached, not that it agreed. A redirect to plain http
+   is stopped by the add-on's security policy. */
+async function postUnsubscribe(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), MC.FETCH_TIMEOUT_MS);
+  try {
+    await fetch(url, {
+      method: "POST",
+      mode: "no-cors",
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "follow",
+      referrerPolicy: "no-referrer",
+      signal: ctrl.signal,
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "List-Unsubscribe=One-Click"
+    });
+    return true;
+  } catch (e) {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function sendMail(accountId, draft) {
@@ -629,7 +744,10 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     case "snoozed": return snoozedList();
     case "read": return readThread(str(msg.accountId), str(msg.id, 40));
     case "send": return sendMail(str(msg.accountId), msg.draft);
-    case "unsubscribe": return unsubscribe(str(msg.accountId), str(msg.how, 10), msg.target);
+    case "unsubscribe": return unsubscribe(msg);
+    case "unsubState": return unsubState();
+    case "unsubResult": return unsubResult(str(msg.key));
+    case "unsubUndo": return Promise.resolve(unsubUndo(str(msg.key)));
     case "markAllRead": return markAllRead(str(msg.accountId));
     case "ack": return ackSeen();
     case "dnd": return setDnd(msg.minutes === "tomorrow" ? "tomorrow" : Number(msg.minutes));

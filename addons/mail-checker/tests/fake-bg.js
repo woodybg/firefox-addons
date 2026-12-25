@@ -8,8 +8,8 @@
       { service: "gmail", mode: "api", id: "gmail:maria.petrova@gmail.com", email: "maria.petrova@gmail.com", unread: 14, labels: ["inbox", "starred"], inboxUrl: "https://mail.google.com/mail/?authuser=maria.petrova%40gmail.com#inbox", error: "",
         messages: [
           { id: "19a0000000000001", key: "a:1", from: "Georgi Ivanov", fromEmail: "georgi@example.com", subject: "Plans for Saturday", snippet: "Hi Maria, are we still on for the hike? The forecast looks good and I can bring the car.", time: ago(4), url: "https://mail.google.com/mail/?authuser=x#all/19a0000000000001", starred: false, count: 3 },
-          { id: "19a0000000000002", key: "a:2", from: "Bank Statements", fromEmail: "no-reply@bank.example", subject: "Your November statement is ready", snippet: "Your statement for the period 1 to 30 November is now available in online banking.", time: ago(95), url: "https://mail.google.com/mail/?authuser=x#all/19a0000000000002", starred: true },
-          { id: "19a0000000000003", key: "a:3", from: "Elena Dimitrova", fromEmail: "elena@example.org", subject: "Re: Book club, December pick", snippet: "I vote for the short one this time, everyone is busy before the holidays.", time: ago(60 * 26), url: "https://mail.google.com/mail/?authuser=x#all/19a0000000000003" }
+          { id: "19a0000000000002", key: "a:2", from: "Bank Statements", fromEmail: "no-reply@bank.example", unsub: { https: "https://bank.example/u?c=1", mailto: null, oneClick: false, source: "header", mid: "19a0000000000002" }, subject: "Your November statement is ready", snippet: "Your statement for the period 1 to 30 November is now available in online banking.", time: ago(95), url: "https://mail.google.com/mail/?authuser=x#all/19a0000000000002", starred: true },
+          { id: "19a0000000000003", key: "a:3", from: "Elena Dimitrova", fromEmail: "elena@example.org", unsub: { https: "https://list.example/u?b=2", mailto: null, oneClick: true, source: "header", mid: "19a0000000000003" }, subject: "Re: Book club, December pick", snippet: "I vote for the short one this time, everyone is busy before the holidays.", time: ago(60 * 26), url: "https://mail.google.com/mail/?authuser=x#all/19a0000000000003" }
         ] },
       { service: "gmail", mode: "web", id: "gmail:maria.work@gmail.com", email: "maria.work@gmail.com", index: 1, unread: 2, labels: ["inbox"], inboxUrl: "https://mail.google.com/mail/u/1/#inbox", error: "",
         messages: [
@@ -33,7 +33,7 @@
         if (msg.accountId.includes("maria.petrova")) return { ok: true, kind: "api", messages: [
           { id: "m1", from: "Georgi Ivanov", fromEmail: "georgi@example.com", to: "maria.petrova@gmail.com", subject: "Plans for Saturday", time: ago(60 * 30), unread: false, html: "<p>Shall we go hiking?</p>", text: "Shall we go hiking?", attachments: [] },
           { id: "m2", from: "Maria Petrova", fromEmail: "maria.petrova@gmail.com", to: "georgi@example.com", subject: "Re: Plans for Saturday", time: ago(60 * 20), unread: false, html: "<p>Yes!</p>", text: "Yes!", attachments: [] },
-          { id: "m3", from: "Georgi Ivanov", fromEmail: "georgi@example.com", to: "maria.petrova@gmail.com", subject: "Re: Plans for Saturday", messageId: "<x@example.com>", time: ago(4), unread: true,
+          { id: "19a00000000000c3", from: "Georgi Ivanov", fromEmail: "georgi@example.com", to: "maria.petrova@gmail.com", subject: "Re: Plans for Saturday", messageId: "<x@example.com>", time: ago(4), unread: true,
             unsub: { https: "https://trail.example/unsubscribe?u=1", mailto: { to: "leave@trail.example", subject: "unsubscribe", body: "" }, oneClick: true, source: "header" }, html: newsletter, text: "Hi Maria", attachments: [{ name: "route-map.pdf", size: 482000 }] }
         ] };
         return { ok: true, kind: "printview", html: "<html><body><table><tr><td><b>Linear</b><p>ENG-412 Export fails on Safari</p><p><a href='https://www.google.com/url?q=https://linear.example/unsubscribe%3Fk%3D2&amp;sa=D'>Unsubscribe</a></p></td></tr></table></body></html>" };
@@ -42,7 +42,10 @@
       } return { ok: true };
       case "open": window.__opens = (window.__opens || []).concat([{ url: msg.url, background: msg.background }]); return true;
       case "send": window.__sent = msg; return { ok: true };
-      case "unsubscribe": window.__unsubs = (window.__unsubs || []).concat([msg]); return { ok: true, how: msg.how };
+      case "unsubState": return { done: [], pending: window.__unsubPending || [] };
+      case "unsubscribe": window.__unsubs = (window.__unsubs || []).concat([msg]); return { ok: true, how: msg.how, key: msg.accountId + "|" + msg.mid };
+      case "unsubResult": return new Promise((r) => { window.__unsubFinish = r; });
+      case "unsubUndo": window.__unsubUndone = msg.key; window.__unsubFinish({ ok: false, cancelled: true }); return { ok: true };
       case "stopSpeaking": case "speak": return true;
       case "addGoogleAccount": window.__addAccount = true; return true;
       case "view": window.__views = (window.__views || []).concat([msg]); {

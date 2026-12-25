@@ -30,7 +30,8 @@ FX.abv = { folders: [{ name: "&#1042;&#1093;&#1086;&#1076;&#1103;&#1097;&#1080;"
 window.fetch = async function (url, init) {
   const u = new URL(String(url));
   const method = (init && init.method) || "GET";
-  FX.requests.push({ url: u.href, method, body: init && init.body ? String(init.body) : "", headers: (init && init.headers) || {} });
+  FX.requests.push({ url: u.href, method, body: init && init.body ? String(init.body) : "", headers: (init && init.headers) || {}, init: init || {} });
+  if (u.hostname === "dead.example") throw new TypeError("NetworkError");
   const mk = (status, body, type) => new Response(body, { status, headers: { "content-type": type || "text/plain" } });
   const resp = (status, body, type) => { const r = mk(status, body, type); Object.defineProperty(r, "url", { value: u.href }); return r; };
   if (u.hostname === "mail.google.com") {

@@ -3,7 +3,7 @@
   "name": "Mail Checker for ABV and Gmail",
   "short_name": "Mail Checker",
   "version": "2.2.14",
-  "description": "Unread mail for ABV.bg and Gmail: read, archive, delete and reply from the toolbar. No passwords stored, no tracking, no third-party requests.",
+  "description": "Unread mail for ABV.bg and Gmail: read, archive, delete and reply from the toolbar. No passwords stored, no tracking.",
   "browser_specific_settings": {
     "gecko": {
       "id": "mail-checker-abv-gmail@local.example",
@@ -101,6 +101,6 @@
     "open_in_tab": true
   },
   "content_security_policy": {
-    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src data:; connect-src https://mail.google.com https://passport.abv.bg https://apis.abv.bg https://gmail.googleapis.com https://oauth2.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src data:; connect-src https:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
   }
 }

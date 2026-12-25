@@ -504,6 +504,25 @@ check(settingsErrors.length === 0, "no script errors on the settings page: " + s
   check(h.clicks === 0, "hidden button never pressed");
   await homeCtx.close();
 }
+// Unsubscribe in an opened email
+for (const dark of [false, true]) {
+  const up = await popupPage({ dark });
+  check(await up.locator("#pane-list .unsub-link").count() === 0, "ABV list offers no Unsubscribe: ABV does not say");
+  await up.locator(".row", { hasText: "Извлечението" }).click({ position: { x: 120, y: 40 } });
+  await up.waitForSelector(".read-from .unsub-link");
+  await up.waitForTimeout(300);
+  await up.screenshot({ path: out + "/unsub-" + (dark ? "dark" : "light") + ".png" });
+  await up.focus(".read-from .unsub-link");
+  await up.keyboard.press("Enter");
+  await up.waitForTimeout(200);
+  const m = await up.evaluate(() => window.__sent.filter((x) => x.type === "unsubscribe"));
+  check(m.length === 1 && m[0].url === "https://bank.example/leave?c=1" && (await up.textContent("#toast-text")) === "Opened the sender's page in a new tab. Finish there.", "opened email: Unsubscribe opens the sender's page and says to finish there");
+  await up.keyboard.press("k");
+  await up.waitForSelector(".read-subject:has-text('Среща')");
+  await up.waitForSelector("iframe.mail-frame");
+  check(await up.locator(".unsub-link").count() === 0, "no link in an email without one");
+  await up.close();
+}
 await browser.close();
 let fail = 0;
 for (const [okk, n] of results) { if (!okk) fail++; console.log((okk ? "PASS " : "FAIL ") + n); }

@@ -397,7 +397,7 @@ MC.safeWebUrl = function (value) {
     if (u.protocol !== "https:") return "";
     if (u.username || u.password || u.port) return "";
     const h = u.hostname.toLowerCase();
-    if (!h.includes(".") || h.endsWith(".") || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return "";
+    if (!h.includes(".") || h.endsWith(".") || h === "localhost" || /\.(localhost|local|internal|lan|home\.arpa)$/.test(h)) return "";
     if (/^[\d.]+$/.test(h) || h.startsWith("[")) return "";
     return u.href;
   } catch (e) { return ""; }
@@ -448,6 +448,19 @@ MC.unwrapGoogleRedirect = function (href) {
     }
   } catch (e) { /* not a URL */ }
   return href;
+};
+
+/* Which way to unsubscribe, best first:
+   "post"    the sender's own one-click address (RFC 8058): done without a page,
+   "mail"    an unsubscribe email from your account (Google sign-in accounts),
+   "web"     the sender's page in a new tab, to finish there,
+   "compose" a filled-in email in Gmail, to send there. */
+MC.unsubWay = function (mode, unsub) {
+  if (!unsub) return "";
+  if (unsub.oneClick && unsub.https && unsub.source === "header") return "post";
+  if (unsub.mailto && mode === "api") return "mail";
+  if (unsub.https) return "web";
+  return unsub.mailto ? "compose" : "";
 };
 
 /* Words people see on an unsubscribe link, in English and Bulgarian. */

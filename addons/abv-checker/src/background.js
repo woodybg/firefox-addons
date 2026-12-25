@@ -804,6 +804,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       return setMailHost(email, host).then(() => ({ ok: true, host }));
     }
     case "read": return readMessage(str(msg.accountId, 300), Abv.cleanId(msg.fid), Abv.cleanId(msg.id), msg.markRead === true);
+    case "unsubscribe": return openUnsubscribe(str(msg.url, 2000));
     case "markRead": return markRead(str(msg.accountId, 300), Abv.cleanId(msg.fid), Abv.cleanId(msg.id));
     case "folder": return folderView(str(msg.accountId, 300), Abv.cleanId(msg.fid));
     case "snooze": return snooze(str(msg.accountId, 300), Abv.cleanId(msg.fid), Abv.cleanId(msg.id), Number(msg.until), msg.info);
@@ -894,6 +895,16 @@ async function downloadAttachment(accountId, fid, id, aid, name) {
   const props = { url, active: false };
   if (place.store !== DEFAULT_STORE) props.cookieStoreId = place.store;
   await browser.tabs.create(props);
+  return { ok: true };
+}
+
+/* The sender's unsubscribe page, in a background tab. The link comes from an
+   email, so it is checked again here. ABV lets no add-on send mail and gives
+   no one-click address, so the person finishes on that page. */
+async function openUnsubscribe(link) {
+  const url = MC.safeWebUrl(link);
+  if (!url) return { ok: false, error: "That unsubscribe link is not safe to open." };
+  await browser.tabs.create({ url, active: false });
   return { ok: true };
 }
 

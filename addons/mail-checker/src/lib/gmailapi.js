@@ -243,6 +243,21 @@ GApi.parseAddress = function (v) {
   return { name: email || s, email };
 };
 
+const inSpam = (msg) => Array.isArray(msg.labelIds) && msg.labelIds.includes("SPAM");
+
+/* How to leave the list an email came from: the newest message of the thread
+   whose sender offers it, with that message's id (mid), or null. Never for
+   mail in Spam: answering a spammer only confirms the address. */
+GApi.threadUnsub = function (messages) {
+  if (messages.some(inSpam)) return null;
+  for (const m of messages.slice().reverse()) {
+    if (!GApi.ID.test(m.id)) continue;
+    const u = MC.parseListUnsubscribe(header(m, "List-Unsubscribe"), header(m, "List-Unsubscribe-Post"));
+    if (u) return Object.assign(u, { mid: m.id });
+  }
+  return null;
+};
+
 GApi.check = async function (opts, email, labelsOverride) {
   const base = {
     service: "gmail",
@@ -266,7 +281,8 @@ GApi.check = async function (opts, email, labelsOverride) {
       base.unread = Math.max(threads.length, Number(list.resultSizeEstimate) || 0);
     }
     const metas = await Promise.all(threads.map((t) => GApi.call(opts, email,
-      "threads/" + t.id + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date").catch(() => null)));
+      "threads/" + t.id + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date" +
+      "&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post").catch(() => null)));
     for (const th of metas) {
       if (!th || !Array.isArray(th.messages) || !th.messages.length) continue;
       const unreadMsgs = th.messages.filter((m) => Array.isArray(m.labelIds) && m.labelIds.includes("UNREAD"));
@@ -283,7 +299,8 @@ GApi.check = async function (opts, email, labelsOverride) {
         time: internal ? new Date(internal).toISOString() : "",
         url: `https://mail.google.com/mail/?authuser=${encodeURIComponent(email)}#all/${th.id}`,
         starred: th.messages.some((m) => Array.isArray(m.labelIds) && m.labelIds.includes("STARRED")),
-        count: th.messages.length
+        count: th.messages.length,
+        unsub: GApi.threadUnsub(th.messages)
       });
     }
   } catch (e) {
@@ -344,6 +361,7 @@ GApi.readThread = async function (opts, email, id) {
       references: MC.cleanText(header(m, "References"), 4000),
       time: Number(m.internalDate) ? new Date(Number(m.internalDate)).toISOString() : "",
       unread: Array.isArray(m.labelIds) && m.labelIds.includes("UNREAD"),
+      spam: inSpam(m),
       unsub: MC.parseListUnsubscribe(header(m, "List-Unsubscribe"), header(m, "List-Unsubscribe-Post")),
       html: acc.html.slice(0, 2 * 1024 * 1024),
       text: acc.text.slice(0, 1024 * 1024),
