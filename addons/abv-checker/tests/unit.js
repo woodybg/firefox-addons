@@ -749,8 +749,90 @@ async function t_v116() {
   window.__cookies = {};
 }
 
+async function t_more() {
+  FX.reset();
+  const S = browser.storage.session;
+  await S.clear();
+  await browser.storage.local.set({ snoozed: [] });
+  browser.extension = { getViews: () => [{ location: { pathname: "/popup.html" } }] };
+  const now = Math.floor(Date.now() / 1000);
+  /* 200 emails, newest first; the first 87 odd rows are unread, read mail in between */
+  const fill = () => { FX.abv.messages = Array.from({ length: 200 }, (x, i) => ({ id: 1000 + i, fid: 10, subject: "M" + i, from: "a@b.bg", date: now - (i + 1) * 600, new: i % 2 && i < 174 ? 1 : 0 })); };
+  fill();
+  await browser.runtime.sendMessage({ type: "abvSignIn", email: "me@abv.bg", password: "right" });
+  await idle();
+  await checkAll();
+  const id = "abv:me@abv.bg";
+  const send = (m) => browser.runtime.sendMessage(m);
+  const me = async () => (await getState()).accounts.find((x) => x.id === id);
+  let a = await me();
+  eq([a.messages.length, a.unread, a.left, a.more], [10, 87, 77, true], "abv: 10 of 87 listed, 77 offered");
+  const n0 = __log.notifications.length;
+  for (const m of a.messages) await send({ type: "read", accountId: id, fid: "10", id: m.id, markRead: true });
+  await sleep(100); await idle();
+  a = await me();
+  eq([a.messages.length, a.messages[0].subject, a.unread, a.left], [10, "M21", 77, 67], "abv: after reading the first 10, the next 10 are listed");
+  eq(__log.notifications.length, n0, "abv: no notification for older mail that moved up");
+  let r = await send({ type: "more", accountId: id });
+  a = await me();
+  eq([r.ok, a.messages.length, a.left], [true, 35, 42], "abv: show more adds 25");
+  await checkAll();
+  eq((await me()).messages.length, 35, "abv: loaded extras survive a periodic check");
+  FX.abv.failOffset = true;
+  await send({ type: "snooze", accountId: id, fid: "10", id: a.messages[0].id, until: Date.now() + 3600000 });
+  await sleep(50); await idle();
+  a = await me();
+  r = await send({ type: "more", accountId: id });
+  ok(!r.ok && r.error && !(await me()).error && (await me()).messages.length >= a.messages.length, "abv: failed load gives an error, the list stays");
+  FX.abv.failOffset = false;
+  for (let i = 0; i < 5 && (!i || a.more); i++) { await send({ type: "more", accountId: id }); a = await me(); }
+  eq([a.messages.length, new Set(a.messages.map((m) => m.id)).size, a.unread, a.left, a.more], [76, 76, 76, 0, false], "abv: paged to the end, no doubles, snoozed one left out");
+  await checkAll();
+  eq([__log.notifications.length, await newCount(await getState())], [n0, 0], "abv: still nothing counted as new");
+  await send({ type: "opened" });
+  a = await me();
+  eq([a.messages.length, a.unread, a.left, a.more], [10, 76, 66, true], "abv: a newly opened popup starts with 10 again");
+
+  /* ABV's real rows: status 0/1 and nothing that says which one is unread */
+  const real = (v) => FX.abv.messages.map((m, i) => ({ id: m.id, fid: 10, subject: m.subject, from: m.from, date: m.date, status: i % 2 && i < 174 ? v : 1 - v }));
+  for (const v of [1, 0]) {
+    await S.remove(["abvReadIds", "listWant"]);
+    await browser.storage.local.set({ snoozed: [] });
+    fill();
+    FX.abv.messages = real(v);
+    FX.abv.folders[0].newItems = 87;
+    FX.abv.realCount = true;
+    await checkAll();
+    a = await me();
+    eq([a.unreadGuessed, a.messages.length, a.messages[1].subject, a.left, a.more], [false, 10, "M3", 77, true], "abv: status " + v + " = unread is worked out from a longer list");
+    await send({ type: "more", accountId: id });
+    eq((await me()).messages.length, 35, "abv: show more with status " + v + " rows");
+  }
+  FX.abv.realCount = false;
+
+  /* if ABV ignores the offset, stop asking and leave the rest to abv.bg */
+  await browser.storage.local.set({ snoozed: [] });
+  await S.remove(["abvReadIds", "listWant"]);
+  fill();
+  FX.abv.noOffset = true;
+  await send({ type: "more", accountId: id });
+  a = await me();
+  eq([a.messages.length, a.more], [25, false], "abv: offset not supported: lists what one page holds, no Show more");
+  FX.abv.noOffset = false;
+
+  /* another folder on screen */
+  FX.abv.messages.forEach((m) => { m.fid = 20; });
+  await checkAll();
+  let v = await send({ type: "folder", accountId: id, fid: "20" });
+  ok(v.ok && v.account.messages.length === 20 && v.account.more && v.account.left === 67, "abv: folder view offers more");
+  v = await send({ type: "folder", accountId: id, fid: "20", want: 45 });
+  ok(v.ok && v.account.messages.length === 45 && v.account.left === 42, "abv: folder view gets longer");
+  delete browser.extension;
+  FX.reset();
+}
+
 (async () => {
-  for (const t of [t_unsub, t_util, t_abvParse, t_shapes, t_abv, t_listProblem, t_open, t_profiles, t_containers, t_prefill, t_messages, t_options11, t_reading, t_folders_snooze, t_v116]) {
+  for (const t of [t_unsub, t_util, t_abvParse, t_shapes, t_abv, t_listProblem, t_open, t_profiles, t_containers, t_prefill, t_messages, t_options11, t_reading, t_folders_snooze, t_v116, t_more]) {
     try { await t(); } catch (e) { results.push({ ok: false, name: t.name + " threw: " + e.message + " " + (e.stack || "").split("\n")[1] }); }
   }
   window.__done = true;

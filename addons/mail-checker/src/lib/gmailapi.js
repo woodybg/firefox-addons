@@ -258,6 +258,37 @@ GApi.threadUnsub = function (messages) {
   return null;
 };
 
+/* Runs fn over items, a few at a time, so a long list does not hit Gmail's rate limit. */
+async function inTurns(items, size, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) { const i = next++; out[i] = await fn(items[i]); }
+  };
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, worker));
+  return out;
+}
+
+/* The newest `count` conversations matching q. more = Gmail has others after them.
+   Always read from the top: a saved page mark would skip emails once some of the
+   earlier ones are read and leave the list. */
+async function listThreads(opts, email, q, count) {
+  const byId = new Map();
+  let estimate = 0;
+  let pageToken = "";
+  do {
+    const r = await GApi.call(opts, email, "threads?maxResults=" + Math.min(500, count - byId.size) + "&q=" + encodeURIComponent(q) +
+      (pageToken ? "&pageToken=" + encodeURIComponent(pageToken) : ""));
+    if (!pageToken) estimate = Number(r.resultSizeEstimate) || 0;
+    for (const t of Array.isArray(r.threads) ? r.threads : []) if (t && GApi.ID.test(t.id)) byId.set(t.id, t);
+    const next = typeof r.nextPageToken === "string" ? r.nextPageToken : "";
+    if (next === pageToken) break;
+    pageToken = next;
+  } while (pageToken && byId.size < count);
+  return { threads: [...byId.values()], more: !!pageToken, estimate };
+}
+
+/* opts.listWant, hidden, gone and known are set by the background page (listOpts). */
 GApi.check = async function (opts, email, labelsOverride) {
   const base = {
     service: "gmail",
@@ -265,6 +296,9 @@ GApi.check = async function (opts, email, labelsOverride) {
     id: "gmail:" + email,
     email,
     unread: 0,
+    approx: false,         /* unread is Gmail's own estimate, not a count */
+    more: false,           /* "Show more" can list others */
+    capped: false,         /* there are others, but the list is as long as it gets */
     messages: [],
     labels: labelsOverride && labelsOverride.length ? labelsOverride : MC.labelsFor(opts, email),
     inboxUrl: `https://mail.google.com/mail/?authuser=${encodeURIComponent(email)}#inbox`,
@@ -272,25 +306,47 @@ GApi.check = async function (opts, email, labelsOverride) {
   };
   try {
     const q = "is:unread (" + base.labels.map(GApi.query).join(" OR ") + ")";
-    const list = await GApi.call(opts, email, "threads?maxResults=" + opts.perAccount + "&q=" + encodeURIComponent(q));
-    const threads = Array.isArray(list.threads) ? list.threads.filter((t) => t && GApi.ID.test(t.id)) : [];
-    if (base.labels.length === 1 && base.labels[0] === "inbox") {
+    const want = MC.listWant(opts, base.id);
+    const mine = (keys) => [...(keys || [])].filter((k) => k.startsWith(base.id + "|")).length;
+    const goneCount = mine(opts.gone && opts.gone.keys());
+    const list = await listThreads(opts, email, q, want + goneCount + mine(opts.hidden));
+    const shown = list.threads.filter((t) => !MC.isHidden(opts, base.id, t.id));
+    let total;
+    if (!list.more) {
+      total = list.threads.length;
+    } else if (base.labels.length === 1 && base.labels[0] === "inbox") {
       const inbox = await GApi.call(opts, email, "labels/INBOX");
-      base.unread = Math.max(0, Number(inbox.threadsUnread) || 0);
+      total = Math.max(0, Number(inbox.threadsUnread) || 0);
     } else {
-      base.unread = Math.max(threads.length, Number(list.resultSizeEstimate) || 0);
+      total = list.estimate;
+      base.approx = true;
     }
-    const metas = await Promise.all(threads.map((t) => GApi.call(opts, email,
+    /* A conversation that has not changed since the last check is not fetched again. */
+    const known = (opts.known && opts.known[base.id]) || new Map();
+    const same = (t) => {
+      const m = known.get(t.id);
+      return m && m.hist && m.hist === String(t.historyId || "") ? m : null;
+    };
+    const stale = goneCount ? shown.filter((t) => opts.gone.has(base.id + "|" + t.id)).length : 0;
+    const threads = shown.slice(0, want + stale);
+    const metas = await inTurns(threads, 10, (t) => same(t) || GApi.call(opts, email,
       "threads/" + t.id + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date" +
-      "&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post").catch(() => null)));
-    for (const th of metas) {
-      if (!th || !Array.isArray(th.messages) || !th.messages.length) continue;
+      "&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post").catch(() => null));
+    let failed = 0;
+    metas.forEach((th, i) => {
+      if (th && th.key) { base.messages.push(th); return; }
+      if (!th || !Array.isArray(th.messages) || !th.messages.length) {
+        const old = known.get(threads[i].id);
+        if (old) base.messages.push(old); else failed++;
+        return;
+      }
       const unreadMsgs = th.messages.filter((m) => Array.isArray(m.labelIds) && m.labelIds.includes("UNREAD"));
       const last = unreadMsgs[unreadMsgs.length - 1] || th.messages[th.messages.length - 1];
       const from = GApi.parseAddress(header(last, "From"));
       const internal = Number(last.internalDate) || Date.parse(header(last, "Date")) || 0;
       base.messages.push({
         id: th.id,
+        hist: String(threads[i].historyId || ""),
         key: "a:" + last.id,
         from: from.name || "(unknown sender)",
         fromEmail: from.email,
@@ -302,7 +358,16 @@ GApi.check = async function (opts, email, labelsOverride) {
         count: th.messages.length,
         unsub: GApi.threadUnsub(th.messages)
       });
-    }
+    });
+    const before = base.messages.length;
+    base.messages = base.messages.filter((m) => !MC.isGone(opts, base.id, m));
+    const left = list.more || failed > 0 || shown.length > threads.length || base.messages.length > want;
+    total -= (list.threads.length - shown.length) + (before - base.messages.length);
+    base.messages = base.messages.slice(0, want);
+    base.unread = Math.max(total, base.messages.length + (left ? 1 : 0));
+    base.failed = failed;
+    base.capped = left && want >= MC.MORE_MAX;
+    base.more = left && !base.capped;
   } catch (e) {
     if (e instanceof NeedsSignIn) return Object.assign(base, { error: "Google sign-in needed.", needsSignIn: true });
     return Object.assign(base, { error: e && e.message && e.message.startsWith("Gmail said") ? e.message : "Could not reach Gmail." });

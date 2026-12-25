@@ -246,6 +246,7 @@ async function t_background_web() {
 async function t_background_api() {
   const CID = "123456789012-abcdefghijklmnop.apps.googleusercontent.com";
   await browser.storage.local.set({ options: { gmailMaxAccounts: 1, sound: "none", apiClientId: CID } });
+  await idle(); /* the check that saving settings starts */
   let lastAuthUrl = "";
   window.__authFlow = async (o) => {
     lastAuthUrl = o.url;
@@ -264,7 +265,7 @@ async function t_background_api() {
     if (p === "threads") queries.push(u.searchParams.get("q"));
     if (p === "profile") return { body: { emailAddress: "Me@Company.com" } };
     if (p === "labels/INBOX") return { body: { threadsUnread: 42 } };
-    if (p === "threads" ) return { body: { threads: [{ id: "19a0000000000001" }, { id: "bad/../id" }], resultSizeEstimate: 2 } };
+    if (p === "threads" ) return { body: { threads: [{ id: "19a0000000000001" }, { id: "bad/../id" }], resultSizeEstimate: 2, nextPageToken: "p2" } };
     if (p === "threads/19a0000000000001" && u.searchParams.get("format") === "metadata") return { body: { id: "19a0000000000001", messages: [{ id: "19a0000000000001", labelIds: ["UNREAD", "INBOX", "STARRED"], internalDate: String(Date.now() - 60000), snippet: "Can we meet &amp; talk?", payload: { headers: [{ name: "From", value: "\"Lee, Kim\" <kim@x.com>" }, { name: "Subject", value: "Meeting" }].concat(u.searchParams.getAll("metadataHeaders").includes("List-Unsubscribe-Post") ? [{ name: "List-Unsubscribe", value: "<https://x.com/u?id=7>" }, { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" }] : []) } }] } };
     if (p === "threads/19a0000000000001" && u.searchParams.get("format") === "full") return { body: { id: "19a0000000000001", messages: [{ id: "19a0000000000001", labelIds: ["UNREAD"], internalDate: "1700000000000", payload: { mimeType: "multipart/alternative", headers: [{ name: "From", value: "Kim <kim@x.com>" }, { name: "Subject", value: "Meeting" }, { name: "Message-ID", value: "<abc@x.com>" }, { name: "To", value: "me@company.com" }, { name: "List-Unsubscribe", value: "<mailto:leave@list.x.com?subject=unsubscribe>, <https://x.com/u?id=7>" }, { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" }], parts: [
       { mimeType: "text/plain", headers: [{ name: "Content-Type", value: "text/plain; charset=UTF-8" }], body: { data: b64u("Здравей <b>") } },
@@ -494,6 +495,197 @@ async function t_background_api() {
   FX.apiHandler = null;
 }
 
+/* A simulated Gmail account with many unread emails, newest first. */
+function bigBox(count) {
+  const box = { mail: [], calls: [], lag: new Set(), failMeta: new Set(), offline: false, delay: 0 };
+  const hex = (i) => "19b" + i.toString(16).padStart(13, "0");
+  box.add = (i, minAgo, first) => {
+    const m = { id: hex(i), n: i, unread: true, at: Date.now() - minAgo * 60000, hist: 1 };
+    if (first) box.mail.unshift(m); else box.mail.push(m);
+    return m;
+  };
+  for (let i = 1; i <= count; i++) box.add(i, i * 10);
+  box.handler = async (u, init) => {
+    const p = u.pathname.replace("/gmail/v1/users/me/", "");
+    box.calls.push(p);
+    if (p === "profile") return { body: { emailAddress: "big@company.com" } };
+    if (box.offline) throw new TypeError("NetworkError");
+    const listed = box.mail.filter((m) => m.unread || box.lag.has(m.id));
+    if (p === "labels/INBOX") return { body: { threadsUnread: listed.length } };
+    if (p === "threads") {
+      const from = Number(u.searchParams.get("pageToken")) || 0;
+      const max = Number(u.searchParams.get("maxResults"));
+      const res = { threads: listed.slice(from, from + max).map((m) => ({ id: m.id, historyId: String(m.hist) })), resultSizeEstimate: listed.length + 5 };
+      if (from + max < listed.length) res.nextPageToken = String(from + max);
+      if (box.delay) await sleep(box.delay);
+      return { body: res };
+    }
+    const t = /^threads\/([0-9a-f]+)(?:\/(\w+))?$/.exec(p);
+    const m = t && box.mail.find((x) => x.id === t[1]);
+    if (!m) return { status: 404, body: {} };
+    if (t[2] === "modify") {
+      const b = JSON.parse(init.body);
+      if ((b.removeLabelIds || []).includes("UNREAD")) m.unread = false;
+      if ((b.addLabelIds || []).includes("UNREAD")) m.unread = true;
+      m.hist++;
+      return { body: {} };
+    }
+    if (box.failMeta.has(m.id)) return { status: 500, body: {} };
+    return { body: { id: m.id, messages: [{ id: m.id, labelIds: ["UNREAD", "INBOX"], internalDate: String(m.at), snippet: "", payload: { headers: [{ name: "From", value: "S" + m.n + " <s@x.com>" }, { name: "Subject", value: "Mail " + m.n }] } }] } };
+  };
+  return box;
+}
+
+async function t_more() {
+  const L = browser.storage.local;
+  const saved = await L.get(null);
+  const S = browser.storage.session;
+  await S.clear();
+  const views = [{ location: { pathname: "/popup.html" } }];
+  browser.extension = { getViews: () => views };
+  const box = bigBox(87);
+  FX.apiHandler = box.handler;
+  FX.silentFails = false;
+  await L.set({ apiAccounts: ["big@company.com"], options: { gmailMaxAccounts: 1, sound: "none", apiClientId: "123456789012-abcdefghijklmnop.apps.googleusercontent.com" } });
+  await S.set({ apiTokens: { "big@company.com": { token: "ya29.TESTTOKEN_abcdefghijklmnop", exp: Date.now() + 3000000 } } });
+  await idle();
+  const id = "gmail:big@company.com";
+  const send = (m) => browser.runtime.sendMessage(m);
+  const me = async () => (await getState()).accounts.find((x) => x.id === id);
+  const subjects = (a) => a.messages.map((m) => Number(m.subject.slice(5)));
+  const range = (a, b) => Array.from({ length: b - a + 1 }, (x, i) => a + i);
+  const shows = () => __log.notifications.length;
+  await checkAll();
+  let a = await me();
+  eq([a.messages.length, a.unread, a.more], [10, 87, true], "87 unread: 10 listed, the rest offered");
+  const n0 = shows();
+
+  /* reading everything on the first page, quickly */
+  box.calls.length = 0;
+  await Promise.all(a.messages.map((m) => doAction(id, [m.id], "read")));
+  a = await me();
+  eq([a.messages.length, a.unread], [0, 77], "reading all 10 at once: none comes back, 77 left");
+  box.mail.slice(0, 2).forEach((m) => box.lag.add(m.id)); /* Gmail's list is late for two of them */
+  await sleep(1000);
+  a = await me();
+  eq(subjects(a), range(11, 20), "the next 10 take their place, late ones stay away");
+  eq(a.unread, 77, "count right after the refill");
+  eq(box.calls.filter((p) => p === "threads").length, 1, "ten quick reads make one fetch");
+  box.lag.clear();
+  await checkAll();
+  eq(shows(), n0, "no notification for older mail that moved up");
+  await send({ type: "ack" });
+
+  /* paging to the end */
+  let r = await send({ type: "more", accountId: id });
+  a = await me();
+  ok(r.ok, "show more answers ok");
+  eq(subjects(a), range(11, 45), "show more adds the next 25 under the current ones");
+  box.calls.length = 0;
+  await checkAll();
+  eq(subjects(await me()), range(11, 45), "loaded extras survive a periodic check");
+  eq(box.calls.filter((p) => /^threads\//.test(p)).length, 0, "unchanged emails are not fetched again");
+  await doAction(id, [a.messages[3].id], "read");
+  await sleep(1000);
+  a = await me();
+  eq([a.messages.length, new Set(a.messages.map((m) => m.id)).size, a.unread], [35, 35, 76], "refill keeps the longer list, no email skipped or doubled");
+  box.offline = true;
+  r = await send({ type: "more", accountId: id });
+  a = await me();
+  ok(!r.ok && r.error && a.messages.length === 35 && !a.error, "failed load: an error, the list stays");
+  box.offline = false;
+  const lost = box.mail.filter((m) => m.unread)[40];
+  box.failMeta.add(lost.id);
+  r = await send({ type: "more", accountId: id });
+  a = await me();
+  ok(!r.ok && a.messages.length === 59 && a.more, "one email that did not load is reported");
+  box.failMeta.clear();
+  for (let i = 0; i < 5 && a.more; i++) { r = await send({ type: "more", accountId: id }); a = await me(); }
+  eq([a.messages.length, a.unread, a.more, a.capped], [76, 76, false, false], "all listed: nothing more offered");
+  eq(subjects(a).slice(-1), [87], "the oldest is reached");
+  await checkAll();
+  eq(shows(), n0, "still no false notification");
+  eq(await newCount(await getState()), 0, "older mail is not counted as new on the icon");
+
+  /* really new mail does notify */
+  box.add(500, 0, true);
+  await checkAll();
+  eq(shows(), n0 + 1, "a really new email still notifies");
+
+  /* undo while a refill is on its way */
+  a = await me();
+  const first = a.messages[1];
+  box.delay = 300;
+  await doAction(id, [first.id], "read");
+  await doAction(id, [a.messages[2].id], "read");
+  const running = refreshAccount(id);
+  await sleep(50);
+  await doAction(id, [first.id], "unread");
+  await running;
+  await sleep(1200);
+  box.delay = 0;
+  a = await me();
+  ok(a.messages.some((m) => m.id === first.id), "undo during a refill brings the email back");
+
+  /* snoozed emails stay hidden and are replaced */
+  await setListWant(id, 0);
+  await checkAll();
+  a = await me();
+  const u0 = a.unread;
+  await send({ type: "snooze", accountId: id, id: a.messages[0].id, until: Date.now() + 3600000 });
+  await sleep(1000);
+  const b = await me();
+  ok(b.messages.length === 10 && !b.messages.some((m) => m.id === a.messages[0].id) && b.unread === u0 - 1, "snoozing refills the list without the snoozed one");
+
+  /* a label on screen */
+  let v = await send({ type: "view", accountId: id, label: "important" });
+  ok(v.ok && v.account.messages.length === 10 && v.account.more && v.account.approx, "label view offers more, its count is an estimate");
+  v = await send({ type: "view", accountId: id, label: "important", want: 35 });
+  ok(v.ok && v.account.messages.length === 35, "label view gets longer");
+  eq((await me()).messages.length, 10, "the label's length does not change the inbox list");
+
+  /* reopening */
+  await send({ type: "more", accountId: id });
+  eq((await me()).messages.length, 35, "longer again");
+  await send({ type: "opened" });
+  a = await me();
+  ok(a.messages.length === 10 && a.more && a.unread === u0 - 1, "a newly opened popup starts with 10 again, same count");
+  views.length = 0;
+  delete browser.extension;
+  await L.clear();
+  await L.set(saved);
+  await L.set({ apiAccounts: [], snoozed: [] });
+  await S.clear();
+  FX.apiHandler = null;
+}
+
+async function t_more_web() {
+  const saved = FX.box;
+  browser.extension = { getViews: () => [{ location: { pathname: "/popup.html" } }] };
+  const all = Array.from({ length: 30 }, (x, i) => ({ id: "18d" + (i + 1).toString(16).padStart(13, "0"), subject: "W" + (i + 1), from: "x", time: iso((i + 1) * 10) }));
+  FX.box = { "0": { email: "anna@gmail.com", get entries() { const l = all.filter((e) => !e.read); this.extra = Math.max(0, l.length - 20); return l.slice(0, 20); } } };
+  await browser.storage.local.set({ options: { gmailMaxAccounts: 1, sound: "none" } });
+  await idle();
+  await checkAll();
+  const id = "gmail:anna@gmail.com";
+  const me = async () => (await getState()).accounts.find((x) => x.id === id);
+  let a = await me();
+  eq([a.messages.length, a.unread, a.more], [10, 30, true], "no sign-in: 10 of 30 listed, more in the feed");
+  const n0 = __log.notifications.length;
+  const r = await browser.runtime.sendMessage({ type: "more", accountId: id });
+  a = await me();
+  eq([r.ok, a.messages.length, a.unread, a.more], [true, 20, 30, false], "no sign-in: the feed's 20 are listed, then only Gmail has the rest");
+  all.slice(0, 5).forEach((e) => { e.read = true; });
+  await refreshAccount(id);
+  a = await me();
+  eq([a.messages.length, a.unread, a.messages[0].subject], [20, 25, "W6"], "no sign-in: refilled from the feed");
+  await checkAll();
+  eq(__log.notifications.length, n0, "no sign-in: no notification for older mail");
+  await browser.storage.session.clear();
+  delete browser.extension;
+  FX.box = saved;
+}
+
 async function t_abv() {
   await browser.storage.local.set({ options: { gmailEnabled: false, sound: "none" } });
   let r = await browser.runtime.sendMessage({ type: "abvSignIn", email: "me@abv.bg", password: "wrong" });
@@ -573,7 +765,7 @@ async function t_sync() {
 }
 
 (async () => {
-  for (const t of [t_util, t_unsub, t_gmailParse, t_sanitize, t_background_web, t_background_api, t_abv, t_messages, t_sync]) {
+  for (const t of [t_util, t_unsub, t_gmailParse, t_sanitize, t_background_web, t_background_api, t_more, t_more_web, t_abv, t_messages, t_sync]) {
     try { await t(); } catch (e) { results.push({ ok: false, name: t.name + " threw: " + e.message + " " + (e.stack || "").split("\n")[1] }); }
   }
   window.__done = true;

@@ -538,6 +538,34 @@ for (const dark of [false, true]) {
   check(await up.locator(".unsub-link").count() === 0, "no link in an email without one");
   await up.close();
 }
+// "Show more" at the end of a mailbox
+{
+  const q = await popupPage({ init: "window.__moreInit = true;" });
+  const row = q.locator(".more-row");
+  check((await row.textContent()) === "Show more (2)", "end of the list reads Show more (2)");
+  await q.evaluate(() => { window.__moreFails = true; });
+  await row.click();
+  await q.waitForTimeout(150);
+  check((await q.textContent(".more-failed .error")) === "Could not reach ABV." && (await row.textContent()) === "Try again" && await q.locator(".row").count() === 3, "failure says so and keeps the list");
+  await q.evaluate(() => { window.__moreFails = false; });
+  await row.focus();
+  await q.keyboard.press("Enter");
+  await q.waitForTimeout(150);
+  check(await q.isVisible("#pane-list") && await q.locator(".row").count() === 5 && await row.count() === 0, "Enter on the row adds the next emails");
+  check((await q.textContent(".link-row")) === "1 more on abv.bg", "the one in another folder still opens abv.bg");
+  // a folder on screen refills when its emails leave it
+  await q.evaluate(() => { const real = window.__sendMessageOverride; window.__folderAsks = []; window.__sendMessageOverride = async (m) => { const r = await real(m); if (m.type === "folder") { window.__folderAsks.push(m); Object.assign(r.account, { unread: 9, left: 8, more: true }); } return r; }; });
+  await q.evaluate(() => switchView("abv:maria@abv.bg", "30"));
+  await q.waitForTimeout(150);
+  check((await row.textContent()) === "Show more (8)", "folder view offers more");
+  await row.click();
+  await q.waitForTimeout(150);
+  await q.hover(".row");
+  await q.locator(".row .quick button >> nth=0").click();
+  await q.waitForTimeout(1000);
+  check(await q.evaluate(() => window.__folderAsks.map((m) => m.want || 0).join()) === "0,26,26" && await q.locator(".row").count() === 1, "folder view: longer list asked for, refilled after an email is read");
+  await q.close();
+}
 await browser.close();
 let fail = 0;
 for (const [okk, n] of results) { if (!okk) fail++; console.log((okk ? "PASS " : "FAIL ") + n); }

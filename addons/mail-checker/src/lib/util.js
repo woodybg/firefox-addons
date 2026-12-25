@@ -3,7 +3,7 @@
 
 const MC = {};
 
-MC.VERSION = "2.2.14";
+MC.VERSION = "2.2.15";
 
 MC.DEFAULT_OPTIONS = Object.freeze({
   /* checking */
@@ -97,6 +97,25 @@ MC.snoozeTime = function (choice, now) {
     case "nextweek": { const add = (8 - d.getDay()) % 7 || 7; d.setDate(d.getDate() + add); return at8(d); }
     default: return 0;
   }
+};
+
+/* "Show more" in the popup: emails added per press, and the most listed per account. */
+MC.MORE_STEP = 25;
+MC.MORE_MAX = 1000;
+
+/* How many emails to list for an account now. */
+MC.listWant = function (opts, accountId) {
+  const n = Number(opts.listWant && opts.listWant[accountId]) || 0;
+  return Math.min(MC.MORE_MAX, Math.max(opts.perAccount, n));
+};
+
+/* What the popup may leave out of a fresh list: snoozed emails (by id) and emails
+   just read, archived or deleted here that Gmail's list still shows. The second
+   kind is compared by key, so a new reply in the same conversation still shows. */
+MC.isHidden = (opts, accountId, id) => !!(opts.hidden && opts.hidden.has(accountId + "|" + id));
+MC.isGone = function (opts, accountId, m) {
+  const g = opts.gone && opts.gone.get(accountId + "|" + m.id);
+  return !!g && (!g.key || g.key === m.key);
 };
 
 MC.FETCH_TIMEOUT_MS = 20000;

@@ -53,11 +53,12 @@ window.fetch = async function (url, init) {
   const pickIds = () => S.messages.filter((m) => ids.includes(m.id));
   const okRes = () => resp(200, JSON.stringify(S.actionsBroken ? { error: "unknown" } : { result: { status: "ok" } }));
   switch (path) {
-    case "folders/get/all": return resp(200, JSON.stringify({ result: { folders: S.folders.map((f) => (S.messages.some((m) => m.fid === f.id)
+    case "folders/get/all": return resp(200, JSON.stringify({ result: { folders: S.folders.map((f) => (!S.realCount && S.messages.some((m) => m.fid === f.id)
       ? Object.assign({}, f, { newItems: S.messages.filter((m) => m.fid === f.id && m.new).length }) : f)) } }));
     case "messages/get/list": {
       const fid = Number(p.get("fid"));
-      const list = S.messages.filter((m) => m.fid === fid).slice(0, Number(p.get("limit")) || 25);
+      const list = S.messages.filter((m) => m.fid === fid).slice(S.noOffset ? 0 : Number(p.get("offset")) || 0).slice(0, Number(p.get("limit")) || 25);
+      if (S.failOffset && Number(p.get("offset"))) throw new TypeError("NetworkError");
       return resp(200, JSON.stringify({ result: { messages: { total: list.length, list } } }));
     }
     case "message/get": {

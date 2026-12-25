@@ -259,6 +259,8 @@ body.compact .quick { top: 5px; }
 .note.error { color: var(--error); }
 .link-row { display: block; width: calc(100% - 16px); border: 0; background: none; text-align: left; cursor: pointer; color: var(--accent); }
 .link-row:hover { text-decoration: underline; }
+.more-failed .note { padding-bottom: 0; margin-bottom: 0; }
+.more-failed .link-row { padding-top: 4px; padding-bottom: 12px; margin-bottom: 6px; }
 .empty { padding: 72px 40px; text-align: center; color: var(--muted); }
 .empty strong { display: block; color: var(--text); font-size: 15px; margin-bottom: 6px; }
 .muted { color: var(--muted); }

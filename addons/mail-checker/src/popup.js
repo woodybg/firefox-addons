@@ -12,6 +12,9 @@ const ui = {
   opts: MC.DEFAULT_OPTIONS,
   view: { accountId: "", label: "" },  /* "" = all inboxes / watched labels; accountId "snoozed" = Snoozed list */
   labelData: null,       /* account object for a label picked in the label switcher */
+  labelWant: 0,          /* how many emails to list for that label; 0 = the usual number */
+  labelSeq: 0,           /* counts label loads, so a late answer is dropped */
+  more: new Map(),       /* "Show more" rows: account + label -> "loading" or an error text */
   snoozed: [],           /* entries from the background page */
   query: "",
   selected: "",          /* row key with keyboard focus */
@@ -372,6 +375,10 @@ function labelMenuItems() {
 async function switchView(accountId, label) {
   ui.view = { accountId, label };
   ui.labelData = null;
+  ui.labelWant = 0;
+  ui.labelSeq++;
+  ui.more.clear();
+  $("list").scrollTop = 0;
   ui.selected = "";
   ui.query = "";
   $("search").value = "";
@@ -421,8 +428,82 @@ function renderAll() {
   renderList();
 }
 
+/* The row that ends a mailbox when Gmail has more unread mail: plain text, like the end
+   of the list in Gmail's own app. Only when nothing more can be listed here does it open Gmail. */
+const moreKey = (acc) => acc.id + "|" + (ui.view.accountId === acc.id ? ui.view.label : "");
+
+function moreRow(acc, left) {
+  const st = acc.more ? ui.more.get(moreKey(acc)) : "";
+  if (st === "loading") {
+    const wait = el("div", "note", "Loading…");
+    wait.setAttribute("role", "status");
+    return wait;
+  }
+  const b = el("button", "note link-row" + (acc.more ? " more-row" : ""),
+    !acc.more ? `${left} more in Gmail` : st ? "Try again" : `Show more (${acc.approx ? "about " : ""}${left})`);
+  b.type = "button";
+  b.addEventListener("click", () => (acc.more ? showMore(acc) : openUrl(acc.inboxUrl)));
+  if (!st) return b;
+  const box = el("div", "more-failed");
+  box.append(el("div", "note error", st), b);
+  return box;
+}
+
+async function showMore(acc) {
+  const key = moreKey(acc);
+  if (ui.more.get(key) === "loading") return;
+  ui.more.set(key, "loading");
+  const label = ui.view.accountId === acc.id ? ui.view.label : "";
+  renderList();
+  $("list").focus({ preventScroll: true });
+  let error = "";
+  if (label) {
+    const want = Math.min(MC.MORE_MAX, acc.messages.length + MC.MORE_STEP);
+    error = await loadLabel(want);
+    if (error === null) return;  /* another view was opened meanwhile */
+  } else {
+    const res = await send({ type: "more", accountId: acc.id }).catch(() => null);
+    if (!res || !res.ok) error = (res && res.error) || "Could not load more emails.";
+    ui.state = await send({ type: "getState" }).catch(() => ui.state);
+  }
+  if (error) ui.more.set(key, error); else ui.more.delete(key);
+  if (ui.mode === "list") renderAll(); else { renderTopbar(); updatePosition(); }
+}
+
+/* Loads the label on screen again. Returns "" when done, an error text, or null when
+   the answer came too late to matter. */
+async function loadLabel(want) {
+  const { accountId, label } = ui.view;
+  const seq = ++ui.labelSeq;
+  const res = await send({ type: "view", accountId, label, want: want || undefined }).catch(() => null);
+  if (seq !== ui.labelSeq) return null;
+  if (!res || !res.ok) return (res && res.error) || "Could not load that label.";
+  ui.labelData = res.account;
+  ui.labelWant = want;
+  return res.account.failed ? "Some emails did not load." : "";
+}
+
+/* When emails leave the label on screen, the next ones take their place. The
+   background page does the same for the usual lists. */
+let labelRefill = 0;
+function refillLabel() {
+  clearTimeout(labelRefill);
+  if (!ui.labelData || !(ui.labelData.unread > ui.labelData.messages.length)) return;
+  labelRefill = setTimeout(async () => {
+    if (!ui.labelData || ui.more.get(ui.labelData.id + "|" + ui.view.label) === "loading") return;
+    if (await loadLabel(ui.labelWant) === null) return;
+    if (ui.mode === "list") renderAll(); else { renderTopbar(); updatePosition(); }
+  }, 700);
+}
+
 function renderList() {
   const list = $("list");
+  const scroll = list.scrollTop;
+  drawList(list);
+  list.scrollTop = scroll;
+}
+
+function drawList(list) {
   list.replaceChildren();
   const accs = shownAccounts();
   const many = !ui.view.accountId;
@@ -469,12 +550,8 @@ function renderList() {
       const rows = (acc.messages || []).filter(matches);
       for (const m of rows) section.append(messageRow(acc, m, many));
       if (!acc.unread && !rows.length) section.append(el("div", "note", ui.view.label ? "No unread mail in " + labelName(ui.view.label) : "No unread mail. You're all caught up."));
-      else if (!ui.query && acc.unread > rows.length) {
-        const more = el("button", "note link-row", `${acc.unread - rows.length} more in Gmail`);
-        more.type = "button";
-        more.addEventListener("click", () => openUrl(acc.inboxUrl));
-        section.append(more);
-      } else if (ui.query && !rows.length) section.append(el("div", "note", "No matches"));
+      else if (!ui.query && acc.unread > rows.length && (acc.more || acc.capped || acc.mode !== "api")) section.append(moreRow(acc, acc.unread - rows.length));
+      else if (ui.query && !rows.length) section.append(el("div", "note", "No matches"));
     } else {
       for (const f of acc.folders || []) {
         const row = el("button", "folder-row");
@@ -809,6 +886,8 @@ async function act(acc, m, action, quiet) {
     if (REMOVES.has(action)) {
       ui.labelData.messages = ui.labelData.messages.filter((x) => x.id !== m.id);
       ui.labelData.unread = Math.max(0, ui.labelData.unread - 1);
+      ui.labelSeq++;
+      refillLabel();
     } else if (action === "star" || action === "unstar") {
       ui.labelData.messages.forEach((x) => { if (x.id === m.id) x.starred = action === "star"; });
     }
@@ -839,7 +918,12 @@ async function snooze(acc, m, until) {
   const next = nextAfter(m.key);
   const res = await send({ type: "snooze", accountId: acc.id, id: m.id, until }).catch(() => null);
   if (!res || !res.ok) { toast((res && res.error) || "Could not snooze.", true); return; }
-  if (ui.labelData && ui.labelData.id === acc.id) ui.labelData.messages = ui.labelData.messages.filter((x) => x.id !== m.id);
+  if (ui.labelData && ui.labelData.id === acc.id && ui.labelData.messages.some((x) => x.id === m.id)) {
+    ui.labelData.messages = ui.labelData.messages.filter((x) => x.id !== m.id);
+    ui.labelData.unread = Math.max(0, ui.labelData.unread - 1);
+    ui.labelSeq++;
+    refillLabel();
+  }
   toast("Snoozed until " + MC.formatFullDate(until, ui.opts.clock), false, { run: () => unsnooze(acc, m, true) });
   await loadSnoozed();
   await reloadState(true);
@@ -1511,7 +1595,7 @@ document.addEventListener("keydown", (ev) => {
     if (ui.mode !== "list") { ev.preventDefault(); closeReader(); }
     return;
   }
-  if (ev.target && ev.target.classList && ev.target.classList.contains("unsub-link") && (ev.key === "Enter" || ev.key === " ")) return;
+  if (ev.target && ev.target.classList && (ev.target.classList.contains("unsub-link") || ev.target.classList.contains("link-row")) && (ev.key === "Enter" || ev.key === " ")) return;
   if (ev.target && ev.target.id === "btn-theme" && (ev.key === "Enter" || ev.key === " ")) return;
   /* Inside an open menu: arrows move between items, Enter/Space press the item. */
   const inMenu = ev.target && ev.target.closest && ev.target.closest("#menu, #acct-menu");
@@ -1638,12 +1722,14 @@ browser.storage.onChanged.addListener((changes, area) => {
   if (area === "session" && changes.state) {
     ui.state = changes.state.newValue || null;
     if (ui.mode === "list" && !ui.view.label) renderAll(); else renderTopbar();
+    if (ui.mode === "read") updatePosition();
   }
 });
 
 (async function init() {
   ui.opts = await MC.getOptions();
   applyLook();
+  await send({ type: "opened" }).catch(() => {});
   ui.state = await send({ type: "getState" });
   const { lastAccount, foldedAccounts } = await browser.storage.local.get(["lastAccount", "foldedAccounts"]).catch(() => ({}));
   if (Array.isArray(foldedAccounts)) ui.folded = new Set(foldedAccounts.filter((x) => typeof x === "string"));

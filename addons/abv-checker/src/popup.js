@@ -16,6 +16,9 @@ const ui = {
   opts: MC.DEFAULT_OPTIONS,
   view: { accountId: "", fid: "" },   /* accountId "" = all accounts, "snoozed" = Snoozed list; fid "" = Inbox */
   folderData: null,      /* account copy holding the emails of another folder */
+  folderWant: 0,         /* how many emails to list for that folder; 0 = the usual number */
+  folderSeq: 0,          /* counts folder loads, so a late answer is dropped */
+  more: new Map(),       /* "Show more" rows: account + folder -> "loading" or an error text */
   snoozed: [],
   query: "",
   selected: "",          /* row key with keyboard focus */
@@ -370,6 +373,10 @@ function folderMenuItems() {
 async function switchView(accountId, fid) {
   ui.view = { accountId, fid };
   ui.folderData = null;
+  ui.folderWant = 0;
+  ui.folderSeq++;
+  ui.more.clear();
+  $("list").scrollTop = 0;
   ui.selected = "";
   ui.query = "";
   $("search").value = "";
@@ -419,8 +426,82 @@ function renderAll() {
   renderList();
 }
 
+/* The row that ends a mailbox when ABV has more unread mail: plain text, as in Mail Checker.
+   Only when nothing more can be listed here does it open abv.bg. */
+const moreKey = (acc) => acc.id + "|" + (ui.view.accountId === acc.id ? ui.view.fid : "");
+
+function moreRow(acc, rest) {
+  const more = acc.more && acc.left > 0;
+  const st = more ? ui.more.get(moreKey(acc)) : "";
+  if (st === "loading") {
+    const wait = el("div", "note", "Loading…");
+    wait.setAttribute("role", "status");
+    return wait;
+  }
+  const b = el("button", "note link-row" + (more ? " more-row" : ""),
+    !more ? `${rest} more on abv.bg` : st ? "Try again" : `Show more (${acc.left})`);
+  b.type = "button";
+  b.addEventListener("click", () => (more ? showMore(acc) : openAccount(acc)));
+  if (!st) return b;
+  const box = el("div", "more-failed");
+  box.append(el("div", "note error", st), b);
+  return box;
+}
+
+async function showMore(acc) {
+  const key = moreKey(acc);
+  if (ui.more.get(key) === "loading") return;
+  ui.more.set(key, "loading");
+  const inFolder = ui.view.accountId === acc.id && ui.view.fid;
+  renderList();
+  $("list").focus({ preventScroll: true });
+  let error = "";
+  if (inFolder) {
+    error = await loadFolder(Math.min(MC.MORE_MAX, acc.messages.length + MC.MORE_STEP));
+    if (error === null) return;  /* another view was opened meanwhile */
+  } else {
+    const res = await send({ type: "more", accountId: acc.id }).catch(() => null);
+    if (!res || !res.ok) error = (res && res.error) || "Could not load more emails.";
+    ui.state = await send({ type: "getState" }).catch(() => ui.state);
+  }
+  if (error) ui.more.set(key, error); else ui.more.delete(key);
+  if (ui.mode === "list") renderAll(); else renderTopbar();
+}
+
+/* Loads the folder on screen again. Returns "" when done, an error text, or null when
+   the answer came too late to matter. */
+async function loadFolder(want) {
+  const { accountId, fid } = ui.view;
+  const seq = ++ui.folderSeq;
+  const res = await send({ type: "folder", accountId, fid, want: want || undefined }).catch(() => null);
+  if (seq !== ui.folderSeq) return null;
+  if (!res || !res.ok) return (res && res.error) || "Could not load that folder.";
+  ui.folderData = res.account;
+  ui.folderWant = want;
+  return res.account.failed ? "Some emails did not load." : "";
+}
+
+/* When emails leave the folder on screen, the next ones take their place. The
+   background page does the same for the Inbox. */
+let folderRefill = 0;
+function refillFolder() {
+  clearTimeout(folderRefill);
+  if (!ui.folderData || !ui.folderData.more) return;
+  folderRefill = setTimeout(async () => {
+    if (!ui.folderData || ui.more.get(ui.folderData.id + "|" + ui.view.fid) === "loading") return;
+    if (await loadFolder(ui.folderWant) === null) return;
+    if (ui.mode === "list") renderAll(); else renderTopbar();
+  }, 700);
+}
+
 function renderList() {
   const list = $("list");
+  const scroll = list.scrollTop;
+  drawList(list);
+  list.scrollTop = scroll;
+}
+
+function drawList(list) {
   list.replaceChildren();
   const accs = shownAccounts();
   const many = !ui.view.accountId && allAccounts().length > 1;
@@ -470,12 +551,8 @@ function renderList() {
       const where = ui.view.fid ? folderTitle(acc, ui.view.fid) : "";
       if (acc.unreadGuessed && rows.length && !ui.query) section.append(el("div", "note", "Newest emails shown. ABV did not say which of them are unread."));
       if (!acc.unread && !rows.length) section.append(el("div", "note", where ? "No unread mail in " + where : "No unread mail. You're all caught up."));
-      else if (!ui.query && acc.unread > rows.length) {
-        const more = el("button", "note link-row", `${acc.unread - rows.length} more on abv.bg`);
-        more.type = "button";
-        more.addEventListener("click", () => openAccount(acc));
-        section.append(more);
-      } else if (ui.query && !rows.length) section.append(el("div", "note", "No matches"));
+      else if (!ui.query && acc.unread > rows.length) section.append(moreRow(acc, acc.unread - rows.length));
+      else if (ui.query && !rows.length) section.append(el("div", "note", "No matches"));
     } else {
       /* ABV gave counts but no list: one card per folder with new mail. */
       for (const f of acc.folders || []) {
@@ -795,6 +872,7 @@ function forgetRow(m) {
     const before = ui.folderData.messages.length;
     ui.folderData.messages = ui.folderData.messages.filter((x) => x.id !== m.id);
     ui.folderData.unread = Math.max(0, ui.folderData.unread - (before - ui.folderData.messages.length));
+    if (ui.folderData.messages.length < before) { ui.folderSeq++; refillFolder(); }
   }
 }
 
@@ -1103,6 +1181,7 @@ document.addEventListener("keydown", (ev) => {
     if (ui.mode !== "list") { ev.preventDefault(); closeReader(); }
     return;
   }
+  if (ev.target && ev.target.classList && ev.target.classList.contains("link-row") && (ev.key === "Enter" || ev.key === " ")) return;
   if (ev.target && ev.target.id === "btn-theme" && (ev.key === "Enter" || ev.key === " ")) return;
   /* Inside an open menu: arrows move between items, Enter/Space press the item. */
   const inMenu = ev.target && ev.target.closest && ev.target.closest("#menu, #acct-menu");
@@ -1233,6 +1312,7 @@ $("access-allow").addEventListener("click", () => {
   ui.opts = await MC.getOptions();
   applyLook();
   await refreshAccess();
+  await send({ type: "opened" }).catch(() => {});
   ui.state = await send({ type: "getState" });
   const { lastAccount, foldedAccounts } = await browser.storage.local.get(["lastAccount", "foldedAccounts"]).catch(() => ({}));
   if (Array.isArray(foldedAccounts)) ui.folded = new Set(foldedAccounts.filter((x) => typeof x === "string"));
