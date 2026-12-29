@@ -868,6 +868,12 @@ function nextAfter(key) {
 
 function forgetRow(m) {
   ui.readRows = ui.readRows.filter((r) => r.m.key !== m.key);
+  dropFromFolder(m);
+}
+
+/* Takes a read email out of the folder on screen. The stored state only holds the
+   Inbox's emails, so the background page cannot do this for other folders. */
+function dropFromFolder(m) {
   if (ui.folderData) {
     const before = ui.folderData.messages.length;
     ui.folderData.messages = ui.folderData.messages.filter((x) => x.id !== m.id);
@@ -946,6 +952,10 @@ async function openMessage(acc, m) {
   /* ABV marks an email as read when it is fetched, so opening it reads it. */
   const mark = false;
   const res = await send({ type: "read", accountId: acc.id, fid: m.fid || acc.inboxFid, id: m.id, markRead: mark }).catch(() => null);
+  if (res && res.ok && res.markedRead) {
+    dropFromFolder(m);
+    if (ui.mode === "list" && ui.view.fid) renderAll();
+  }
   if (!ui.open || ui.open.key !== m.key) return;  /* moved on meanwhile */
   if (!res || !res.ok) {
     body.replaceChildren(readHeader(acc, m, null), fallbackBody(acc, m, (res && res.error) || "Could not load this email here."), replyBar(acc));

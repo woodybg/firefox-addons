@@ -657,6 +657,13 @@ async function t_folders_snooze() {
   ok(acc.folders.some((f) => f.id === "30" && f.unread === 1), "other folders with new mail are listed");
   let r = await send({ type: "folder", accountId: acc.id, fid: "30" });
   ok(r.ok && r.account.messages.length === 1 && r.account.messages[0].id === "601" && r.account.unread === 1, "shows the unread email of another folder");
+  /* opening an email of another folder: ABV marks it read, its own list may lag behind */
+  r = await send({ type: "read", accountId: acc.id, fid: "30", id: "601" });
+  ok(r.ok && r.markedRead, "opening an unread email of another folder counts as reading it");
+  r = await send({ type: "folder", accountId: acc.id, fid: "30" });
+  ok(r.ok && !r.account.messages.length, "and it is no longer listed as unread in that folder");
+  await sleep(100);
+  await browser.storage.session.remove("abvReadIds");
   r = await send({ type: "folder", accountId: acc.id, fid: "../x" });
   ok(!r.ok, "bad folder id refused");
 
