@@ -1120,7 +1120,8 @@ async function readMessage(accountId, fid, id, mark) {
     res = { error: "Could not reach ABV." };
   }
   if (!res || res.error || !res.message) return { ok: false, error: (res && res.error) || "Could not load this email here." };
-  const wasUnread = (acc.messages || []).some((m) => m.id === id);
+  /* The stored list holds the Inbox only; of other folders the popup lists just the unread emails. */
+  const wasUnread = fid !== acc.inboxFid || (acc.messages || []).some((m) => m.id === id);
   if (wasUnread || mark) {
     await rememberRead(state, accountId, id, fid);
     idle().then(checkAll);

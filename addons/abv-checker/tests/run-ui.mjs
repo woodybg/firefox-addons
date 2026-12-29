@@ -566,6 +566,23 @@ for (const dark of [false, true]) {
   check(await q.evaluate(() => window.__folderAsks.map((m) => m.want || 0).join()) === "0,26,26" && await q.locator(".row").count() === 1, "folder view: longer list asked for, refilled after an email is read");
   await q.close();
 }
+// an email opened in another folder is read, so it leaves that folder's list
+for (const early of [false, true]) {
+  const q = await popupPage();
+  await q.evaluate((slow) => { const real = window.__sendMessageOverride; window.__sendMessageOverride = async (m) => {
+    if (m.type !== "read") return real(m);
+    if (slow) await new Promise((r) => setTimeout(r, 300));
+    return { ok: true, markedRead: true, message: { id: m.id, subject: "Нови книги", from: "Хеликон", html: "<p>x</p>", text: "", attachments: [] } };
+  }; }, early);
+  await q.evaluate(() => switchView("abv:maria@abv.bg", "30"));
+  await q.waitForSelector('.row[data-key="abv:30:701"]');
+  await q.click(".row");
+  if (!early) await q.waitForSelector(".mail-frame");
+  await q.click("#r-back");
+  await q.waitForTimeout(early ? 500 : 150);
+  check(await q.isVisible("#pane-list") && await q.locator(".row").count() === 0, "email opened in another folder leaves its list" + (early ? ", also when closed before it loaded" : ""));
+  await q.close();
+}
 await browser.close();
 let fail = 0;
 for (const [okk, n] of results) { if (!okk) fail++; console.log((okk ? "PASS " : "FAIL ") + n); }
